@@ -3333,9 +3333,15 @@ def locate(
             returned for every point, including placeholders for
             out-of-domain points.
 
-            The out-of-domain placeholder is ``-N``, where ``N`` is
+            The out-of-domain placeholder is ``-N-1``, where ``N`` is
             the size of the discrete axis, which is always a non-valid
             index.
+
+            For UGRID grids, a point on a shared cell boundary may lie
+            in more than one cell. Only the first matching cell found
+            in the nearest-sub-triangle-centroid search is returned;
+            all matches are not returned, and no tie-break is
+            guaranteed for equally near candidates.
 
             For HEALPix grids with nuniq or zuniq indexing schemes,
             *unique* must be True.
@@ -3343,16 +3349,17 @@ def locate(
             .. versionadded:: NEXTVERSION
 
         atol: `float`, optional
-            The absolute tolerance used for geometric orientation and
-            degeneracy tests during sub-triangle decomposition, and
-            for point-in-triangle location checks. Specifically,
-            *atol* resolves the sign (positive, negative, or zero) for
-            small values of the cross-product (2-d planar) or scalar
-            triple-product (3-d spherical) of two vectors that share a
-            vertex. Small values arise when a sub-triangle is
-            degenerate or has collinear edges, or when a point to
-            locate lies on a sub-triangle edge. The default value is
-            set by the `cf.atol` function. Note that all internal
+            The absolute tolerance, expressed as a distance, used for
+            geometric tests during cell decomposition and point
+            location: The tolerance expands each sub-triangle edge by
+            *atol* in the perpendicular direction for point-in-cell
+            tests. Three consecutive cell vertices are considered to
+            be collinear if the third lies within a distance of
+            *atol* of the line through the first two. The distance is
+            in the units of the node coordinates for a planar
+            coordinate system, or in radians (i.e. on the unit
+            sphere) for a spherical one. The default value is set by
+            the `cf.atol` function. Note that all internal
             floating-point calculations are carried out at 64-bit
             precision.
 
@@ -3368,23 +3375,21 @@ def locate(
             .. versionadded:: NEXTVERSION
 
         return_domain_operator: `bool`, optional
-            If True then do not locate cells, but return a callable
-            operator that is able to do the locating for the domain
-            defined by *f*. The operator is a function that takes the
-            same *y*, *x*, *latlon*, and *unique* arguments as this
-            function, and also the extra *k_initial* configuration
-            parameter. When multiple `_ugrid_locate` calls for the
-            same field or domain are expected, using the domain
-            operator to do the locating can be much faster. When
-            *return_domain_operator* is True, the *y* and *x*
-            parameters are ignored (so may both be set to `None`), and
-            the *latlon* and *unique* parameters are also ignored.
+            If True, return a callable operator for the domain defined
+            by *f* instead of locating points immediately. *f* must be
+            provided. The operator accepts parameters *y*, *x*,
+            *latlon*, and *unique*; a UGRID operator also accepts
+            *k_initial*. The *y*, *x*, and *unique* arguments to
+            `cf.locate` are ignored, and *y* and *x* may be
+            `None`. The *atol* value is used when constructing a UGRID
+            domain operator.
 
-            Using a domain operator can give a large increase in
-            performance over repeated `_ugrid_locate` calls, because
-            the kd-tree used in the location of the points is cached
-            inside the domain operator, and so does not need to be
-            recreated each time a set of points is located.
+            Reusing an operator avoids repeating domain setup. For
+            UGRID, it also reuses the triangle centroid kd-tree and
+            can substantially improve performance when locating
+            multiple sets of points. For HEALPix, there is no
+            performance benefit, and *latlon* must still be `True`
+            when creating the operator.
 
     :Returns:
 
@@ -3442,7 +3447,7 @@ def locate(
     Connectivities  : connectivity:edge(ncdim%nMesh2_face(3), 5) = [[0, ..., --]]
     >>> operator = cf.locate(None, None, f, return_domain_operator=True)
     >>> operator([-90, 32], [-180, -44], unique=False)
-    array([-3,  1])
+    array([-4,  1])
     >>> operator([-90, 32], [-180, -44])
     array([1])
 
@@ -3481,6 +3486,9 @@ def locate(
         ugrid = f.domain_topology(filter_by_cell=("face",), default=None)
         if ugrid is not None:
             from .ugrid_utils import _ugrid_locate
+
+            if atol is None:
+                atol = _cf_atol()
 
             return _ugrid_locate(
                 y,

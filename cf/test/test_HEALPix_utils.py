@@ -94,6 +94,32 @@ class DataTest(unittest.TestCase):
 
         self.assertTrue(np.array_equal(z, self.zuniq_indices))
 
+    def test_HEALPix_out_of_domain_placeholder(self):
+        """Out-of-domain indices must be invalid for both schemes."""
+        from cf.healpix_utils import HEALPixLocator
+
+        f = cf.example_field(12)
+        coordinates = f.create_latlon_coordinates()
+        y = coordinates.coordinate("Y").array
+        x = coordinates.coordinate("X").array
+        for scheme in ("nested", "ring"):
+            with self.subTest(scheme=scheme):
+                subset = f.healpix_change_indexing_scheme(scheme)[:, :1]
+                result = cf.locate(y, x, subset, unique=False)
+                self.assertEqual(np.count_nonzero(result == 0), 1)
+                self.assertTrue(np.all(result[result != 0] == -2))
+                with self.assertRaises(IndexError):
+                    np.arange(1)[result]
+                self.assertEqual(cf.locate(y, x, subset).tolist(), [0])
+
+                locator = HEALPixLocator(subset)
+                locator.hp["healpix_index"] = np.array([], dtype=int)
+                self.assertEqual(
+                    locator.locate([0, 10], [0, 10], unique=False).tolist(),
+                    [-1, -1],
+                )
+                self.assertEqual(locator.locate([0, 10], [0, 10]).size, 0)
+
     def test_HEALPix_locate_1(self):
         """Test cf.locate with a HEALPix grid."""
         # ------------------------------------------------------------
@@ -128,7 +154,7 @@ class DataTest(unittest.TestCase):
             f = f.healpix_change_indexing_scheme(scheme)
             self.assertEqual(
                 cf.locate(y, x, f[:, :15], unique=False).tolist(),
-                [-15] * (y.size - 15) + list(range(15 - 1, -1, -1)),
+                [-16] * (y.size - 15) + list(range(15 - 1, -1, -1)),
             )
 
         for scheme in ("nested", "ring"):

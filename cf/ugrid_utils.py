@@ -1,6 +1,11 @@
+import logging
+from time import perf_counter
+
 import numpy as np
 
 from cf import atol as cf_atol
+
+logger = logging.getLogger(__name__)
 
 
 def _ugrid_locate(
@@ -89,23 +94,21 @@ def _ugrid_locate(
             returned for every point, including placeholders for
             out-of-domain points.
 
-            The out-of-domain placeholder is ``-N``, where ``N`` is
+            The out-of-domain placeholder is ``-N-1``, where ``N`` is
             the size of the discrete axis, which is always a non-valid
             index.
 
+            A point on a shared cell boundary may lie in more than one
+            cell. Only the first matching cell found in the
+            nearest-sub-triangle-centroid search is returned; all
+            matches are not returned, and no tie-break is guaranteed
+            for equally near candidates.
+
         atol: `float`, optional
-            The absolute tolerance used for geometric orientation and
-            degeneracy tests during sub-triangle decomposition, and
-            for point-in-triangle location checks. Specifically,
-            *atol* resolves the sign (positive, negative, or zero) for
-            small values of the cross-product (2-d planar) or scalar
-            triple-product (3-d spherical) of two vectors that share a
-            vertex. Small values arise when a sub-triangle is
-            degenerate or has collinear edges, or when a point to
-            locate lies on a sub-triangle edge. The default value is
-            set by the `cf.atol` function. Note that all internal
-            floating-point calculations are carried out at 64-bit
-            precision.
+            The absolute tolerance, expressed as a distance, used for
+            geometric tests during cell decomposition and point
+            location. See `cf.locate` for details. The default value
+            is set by the `cf.atol` function.
 
         return_domain_operator: `bool`, optional
             If True then do not locate cells, but return a callable
@@ -189,7 +192,7 @@ def _ugrid_locate(
                         "reference constructs for the X and Y face cell "
                         f"auxiliary coordinate constructs in {f!r}"
                     )
-            elif cr.identity("") == "grid_mapping_name:latitude_longitude":
+            elif c.identity("") == "grid_mapping_name:latitude_longitude":
                 cr_latlon = c
 
     # Initialise a polygon locator instance
@@ -199,7 +202,7 @@ def _ugrid_locate(
         face_node_connectivity.array,
         cr=cr,
         cr_latlon=cr_latlon,
-        atol=cf_atol(),
+        atol=atol,
         units_y=nodes_y.Units,
         units_x=nodes_x.Units,
     )
@@ -216,6 +219,9 @@ class PolygonWindow:
 
     Works for concave and convex cells (but not yet multi-part cells,
     or cells with holes).
+
+    The vertices of each cell are assumed to be ordered anticlockwise,
+    as required by the UGRID conventions.
 
     .. versionadded:: NEXTVERSION
 
@@ -242,7 +248,6 @@ class PolygonWindow:
         atol=None,
         units_y=None,
         units_x=None,
-        timer=False,
     ):
         """**Initialisation**
 
@@ -280,19 +285,20 @@ class PolygonWindow:
                 *cr* is used.
 
             atol: `float`, optional
-                The absolute tolerance used for geometric orientation
-                and degeneracy tests during sub-triangle
-                decomposition, and for point-in-triangle location
-                checks. Specifically, *atol* resolves the sign
-                (positive, negative, or zero) for small values of the
-                cross-product (2-d planar) or scalar triple-product
-                (3-d spherical) of two vectors that share a
-                vertex. Small values arise when a sub-triangle is
-                degenerate or has collinear edges, or when a point to
-                locate lies on or very close to a sub-triangle
-                edge. By default, *atol* is ``1e-12``. Note that all
-                internal floating-point calculations are carried out
-                at 64-bit precision.
+                The absolute tolerance, expressed as a distance, used
+                for geometric tests during cell decomposition and
+                point location. The tolerance expands each
+                sub-triangle edge by *atol* in the perpendicular
+                direction for point-in-cell tests. Three consecutive
+                cell vertices are considered to be collinear if the
+                third lies within a distance of *atol* of the line
+                through the first two. The distance is in the units
+                of the node coordinates for a planar coordinate
+                system, or in radians (i.e. on the unit sphere) for
+                a spherical one. If `None` (the default) then the
+                value returned by `cf.atol` is used. Note that all
+                floating-point calculations are carried out at 64-bit
+                precision.
 
             units_y: `Units`or `None`, optional
                 The units of the *nodes_y* coordinates. Only required
@@ -309,13 +315,12 @@ class PolygonWindow:
                 the discrete axis cell coordinates.
 
         """
-        if timer:
-            from time import time
+        if logger.isEnabledFor(logging.DEBUG):
+            s0 = perf_counter()
+        else:
+            s0 = None
 
-            s0 = time()
-            s = s0
-
-        from scipy.spatial import cKDTree
+        s = s0
 
         self.cr = cr
         self.cr_latlon = cr_latlon
@@ -323,6 +328,9 @@ class PolygonWindow:
         self.units_x = units_x
 
         # Parse atol
+        if atol is None:
+            atol = cf_atol()
+
         atol = float(atol)
         if atol < 0:
             raise ValueError("atol must be non-negative")
@@ -356,6 +364,42 @@ class PolygonWindow:
             "rotated_latitude_longitude",
         )
 
+        self._set_nodes(nodes_y, nodes_x)
+        if s is not None:
+            now = perf_counter()
+            logger.debug("PolygonWindow: create node vectors: %.6f s", now - s)
+            s = now
+
+        s = self._triangulate(face_nodes, s)
+        self._build_index(s)
+        if s0 is not None:
+            logger.debug(
+                "PolygonWindow: total initialization: %.6f s",
+                perf_counter() - s0,
+            )
+
+    def _set_nodes(self, nodes_y, nodes_x):
+        """Store node coordinates in Cartesian or unit-sphere form.
+
+        Sets ``self.nodes`` to a float64 array containing 2-d Cartesian
+        coordinates or 3-d unit-sphere N-vectors, according to
+        ``self.spherical``.
+
+        .. versionadded:: NEXTVERSION
+
+        :Parameters:
+
+            nodes_y: array_like
+                The 1-d Y coordinates of the mesh nodes.
+
+            nodes_x: array_like
+                The 1-d X coordinates of the mesh nodes.
+
+        :Returns:
+
+            `None`
+
+        """
         # ------------------------------------------------------------
         # Store the nodes as float64 N-d coordinates
         # ------------------------------------------------------------
@@ -382,10 +426,35 @@ class PolygonWindow:
 
         del nodes_x, nodes_y
 
-        if timer:
-            print("create node vectors", time() - s)
-            s = time()
+    def _triangulate(self, face_nodes, s):
+        """Populate triangle node and parent arrays for the mesh.
 
+        Triangular cells are used directly, convex polygons are
+        triangulated as fans, and other polygons are triangulated by
+        ear clipping. Sets ``self.n_cells``, ``self.max_vertices``,
+        ``self.triangle_nodes``, and ``self.triangle_parents``.
+
+        .. versionadded:: NEXTVERSION
+
+        :Parameters:
+
+            face_nodes: array_like
+                The 2-d face-node connectivity array. Missing vertices
+                must be masked. See `__init__` for details.
+
+            s: `float` or `None`
+                Start time for the next timing interval, in seconds
+                as returned by `time.perf_counter`, or `None` when
+                debug timing is disabled.
+
+        :Returns:
+
+            `float` or `None`
+                Start time for the next timing interval. This is
+                updated after timed triangulation stages, or returned
+                unchanged when no timing is performed.
+
+        """
         # Get the face_node_connectivity Boolean mask (True only where
         # a cell has fewer than the maximum number of vertices per
         # cell)
@@ -429,9 +498,10 @@ class PolygonWindow:
             # --------------------------------------------------------
             is_convex = self._check_convexity(face_nodes, mask, self.atol)
             all_cells_are_convex = is_convex.all()
-            if timer:
-                print("check_ convexity", time() - s)
-                s = time()
+            if s is not None:
+                now = perf_counter()
+                logger.debug("PolygonWindow: check convexity: %.6f s", now - s)
+                s = now
 
             # Pre-allocate output arrays: Any simple polygon with V
             # vertices triangulates into at most V-2 triangles.
@@ -472,9 +542,9 @@ class PolygonWindow:
                 if not convex_cells_have_same_number_of_vertices:
                     # Create a mask that is True where convex cells have
                     # valid vertices
-                    vertex_mask = ~convex_mask
-                    mask_0 = vertex_mask[:, 0]
-                    mask_k1 = vertex_mask[:, 1]
+                    vertex_valid = ~convex_mask
+                    valid_0 = vertex_valid[:, 0]
+                    valid_k1 = vertex_valid[:, 1]
 
                 for k in range(1, self.max_vertices - 1):
                     vertex_k = vertex_k1
@@ -488,28 +558,43 @@ class PolygonWindow:
                         self.triangle_parents[offset:end] = convex_parents
                         offset = end
                     else:
-                        mask_k = mask_k1
-                        mask_k1 = vertex_mask[:, k + 1]
-                        valid_k = mask_0 & mask_k & mask_k1
+                        valid_k = valid_k1
+                        valid_k1 = vertex_valid[:, k + 1]
+                        valid_triangle = valid_0 & valid_k & valid_k1
 
-                        end = offset + int(valid_k.sum())
-                        self.triangle_nodes[offset:end, 0] = vertex_0[valid_k]
-                        self.triangle_nodes[offset:end, 1] = vertex_k[valid_k]
-                        self.triangle_nodes[offset:end, 2] = vertex_k1[valid_k]
+                        end = offset + int(valid_triangle.sum())
+                        self.triangle_nodes[offset:end, 0] = vertex_0[
+                            valid_triangle
+                        ]
+                        self.triangle_nodes[offset:end, 1] = vertex_k[
+                            valid_triangle
+                        ]
+                        self.triangle_nodes[offset:end, 2] = vertex_k1[
+                            valid_triangle
+                        ]
                         self.triangle_parents[offset:end] = convex_parents[
-                            valid_k
+                            valid_triangle
                         ]
                         offset = end
 
                 del vertex_0, vertex_k, vertex_k1
                 if not convex_cells_have_same_number_of_vertices:
-                    del vertex_mask, mask_0, mask_k, mask_k1, valid_k
+                    del (
+                        vertex_valid,
+                        valid_0,
+                        valid_k,
+                        valid_k1,
+                        valid_triangle,
+                    )
 
             del convex_faces, convex_mask, convex_parents
 
-            if timer:
-                print("fan triangulation", time() - s)
-                s = time()
+            if s is not None:
+                now = perf_counter()
+                logger.debug(
+                    "PolygonWindow: fan triangulation: %.6f s", now - s
+                )
+                s = now
 
             # Triangulation of concave polygons using the ear clipping
             # algorithm
@@ -538,7 +623,12 @@ class PolygonWindow:
 
                 # 2-d array of the 0-indexed relative vertex positions of
                 # the sub-triangles within the polygon
-                local_triangles = self._ear_clip(face_vertices, self.atol)
+                try:
+                    local_triangles = self._ear_clip(face_vertices, self.atol)
+                except ValueError as error:
+                    raise ValueError(
+                        f"Can't triangulate cell {f_index}: {error}"
+                    ) from error
 
                 n_local = len(local_triangles)
                 if n_local:
@@ -557,9 +647,34 @@ class PolygonWindow:
                 self.triangle_nodes = self.triangle_nodes[:offset]
                 self.triangle_parents = self.triangle_parents[:offset]
 
-            if timer:
-                print("ear clipping", time() - s)
-                s = time()
+            if s is not None:
+                now = perf_counter()
+                logger.debug("PolygonWindow: ear clipping: %.6f s", now - s)
+                s = now
+
+        return s
+
+    def _build_index(self, s):
+        """Build the triangle centroid search tree and radius.
+
+        Sets ``self.kdtree`` and ``self.max_cell_radius``. If there are
+        no triangles, the tree is `None` and the radius is zero.
+
+        .. versionadded:: NEXTVERSION
+
+        :Parameters:
+
+            s: `float` or `None`
+                Start time for the next timing interval, in seconds
+                as returned by `time.perf_counter`, or `None` when
+                debug timing is disabled.
+
+        :Returns:
+
+            `None`
+
+        """
+        from scipy.spatial import cKDTree
 
         if not len(self.triangle_nodes):
             # No sub-triangles, so return now.
@@ -593,9 +708,12 @@ class PolygonWindow:
         else:
             centroids /= 3.0
 
-        if timer:
-            print("centroids calculation", time() - s)
-            s = time()
+        if s is not None:
+            now = perf_counter()
+            logger.debug(
+                "PolygonWindow: centroids calculation: %.6f s", now - s
+            )
+            s = now
 
         # ------------------------------------------------------------
         # Compute the maximum cell radius across the entire mesh,
@@ -614,9 +732,12 @@ class PolygonWindow:
         # Method: Calculate d = ∥v_i-centroid∥ for i=0,1,2, and take
         # the largest of the elements of d.
         #
-        # We add the square root of atol because atol is defined with
-        # implicit units of distance squared, and max_cell_radius has
-        # units of just distance.
+        # A point within a distance of atol of a sub-triangle's edge
+        # is deemed to be inside it, so we add atol to the radius. We
+        # also add a small relative margin so that points at the
+        # farthest vertex are not excluded by floating-point rounding
+        # errors in the kd-tree distance calculation, even when atol
+        # is zero.
         # ------------------------------------------------------------
         max_norm_2 = np.float64(0.0)
         for k in range(3):
@@ -626,12 +747,15 @@ class PolygonWindow:
                 np.einsum("ij,ij->i", v, v).max(initial=0.0),
             )
 
-        self.max_cell_radius = np.sqrt(max_norm_2) + self.atol**0.5
+        self.max_cell_radius = np.sqrt(max_norm_2) * (1 + 1e-12) + self.atol
         del v
 
-        if timer:
-            print("max_cell_radius calculation", time() - s)
-            s = time()
+        if s is not None:
+            now = perf_counter()
+            logger.debug(
+                "PolygonWindow: max_cell_radius calculation: %.6f s", now - s
+            )
+            s = now
 
         # ------------------------------------------------------------
         # Create the kd-tree used for nearest-triangle lookups
@@ -640,14 +764,12 @@ class PolygonWindow:
             centroids, compact_nodes=True, balanced_tree=False, copy_data=False
         )
 
-        if timer:
-            print("kd-tree creation", time() - s)
-            s = time()
+        if s is not None:
+            logger.debug(
+                "PolygonWindow: kd-tree creation: %.6f s", perf_counter() - s
+            )
 
-        if timer:
-            print("total __init__", time() - s0)
-
-    def _check_convexity(self, face_nodes, mask, atol):
+    def _check_convexity(self, face_nodes, mask, atol, block_size=100_000):
         """Convexity check for all cells.
 
         :Method:
@@ -661,17 +783,25 @@ class PolygonWindow:
         anticlockwise or consistently clockwise. The turn at a vertex
         is calculated as the cross product of the vertex's two edges
         (2-d case), or as the dot product of the cell centroid with
-        the cross product of the vertex's two edges (3-d case). If
-        turn > atol then it is anticlockwise and if turn < -atol then
-        it is clockwise.
+        the cross product of the vertex's two edges (3-d case).
+
+        The turn is compared with a tolerance that is proportional to
+        the length of the first edge, so that it is equivalent to
+        testing the distance of the third vertex from the line
+        through the first two vertices. If turn > atol * length then
+        it is anticlockwise and if turn < -atol * length then it is
+        clockwise.
 
         If a cell has both anticlockwise and clockwise turns at
         different vertices then the cell is concave.
 
-        If -atol <= turn <= atol for any vertex, then the cell has
-        collinear edges (three vertices lying on the same straight
-        line) or degenerate edges (the co-location of two adjacent
-        vertices), and is flagged as non-convex.
+        If -atol * length <= turn <= atol * length for any vertex,
+        then the cell has collinear edges (three vertices lying on
+        the same straight line) or degenerate edges (the co-location
+        of two adjacent vertices), and is flagged as non-convex.
+
+        Cells are processed in blocks to bound the temporary memory
+        needed for vertex coordinates and edge calculations.
 
         .. versionadded:: NEXTVERSION
 
@@ -693,6 +823,20 @@ class PolygonWindow:
                 The positive absolute tolerance used to assess the turn
                 of a vertex. See the method description.
 
+            block_size: `int`, optional
+                The maximum number of cells processed at once. The
+                default is 100,000. Larger values increase peak
+                temporary memory usage, approximately in proportion
+                to the block size and maximum vertices per cell, but
+                require fewer block iterations. For example, for
+                spherical quadrilateral cells, each float64 vertex
+                array uses about 10 MB at 100,000 cells, or 100 MB at
+                1,000,000 cells. Several such arrays coexist, so the
+                temporary working set is of the order of tens or
+                hundreds of MB, respectively. These estimates exclude
+                the input arrays, stored mesh nodes, and the Boolean
+                result for the whole mesh.
+
         :Returns:
 
             `numpy.array`
@@ -700,9 +844,27 @@ class PolygonWindow:
                 convex cells and False otherwise.
 
         """
-        if self.max_vertices <= 3:
+        if face_nodes.shape[1] <= 3:
             # All cells are triangles (or degenerate)
             return (~mask).all(axis=1)
+
+        n_cells = face_nodes.shape[0]
+        is_convex = np.empty(n_cells, dtype=bool)
+        for start in range(0, n_cells, block_size):
+            stop = min(start + block_size, n_cells)
+            is_convex[start:stop] = self._check_convexity_block(
+                face_nodes[start:stop], mask[start:stop], atol
+            )
+
+        return is_convex
+
+    def _check_convexity_block(self, face_nodes, mask, atol):
+        """Check convexity for a block of cells.
+
+        The arguments and return value are as for `_check_convexity`,
+        restricted to the cells in this block.
+        """
+        n_cells, max_vertices = face_nodes.shape
 
         # Coordinates of cell's vertices, with shape (n_cells,
         # max_vertices, N) for N-d coordinates.
@@ -720,12 +882,12 @@ class PolygonWindow:
         else:
             # Number of vertices for each cell. Array with shape
             # (n_cells,).
-            dtype = np.min_scalar_type(self.max_vertices + 1)
+            dtype = np.min_scalar_type(max_vertices + 1)
             n_vertices = (~mask).sum(axis=1, dtype=dtype)
 
             # Column indices. Array with shape (1, max_vertices).
-            columns = np.arange(self.max_vertices, dtype=dtype)
-            nv_table = np.arange(self.max_vertices + 1, dtype=dtype)[:, None]
+            columns = np.arange(max_vertices, dtype=dtype)
+            nv_table = np.arange(max_vertices + 1, dtype=dtype)[:, None]
             safe_nv = np.maximum(nv_table, 1)
             valid_cell = columns < nv_table
 
@@ -742,7 +904,7 @@ class PolygonWindow:
             del columns
 
             # Row indices. Array with shape (n_cells, 1).
-            rows = np.arange(self.n_cells, dtype=np.intp)[:, None]
+            rows = np.arange(n_cells, dtype=np.intp)[:, None]
 
             v_next = vertices[rows, next_table[n_vertices]]
             v_next_next = vertices[rows, next2_table[n_vertices]]
@@ -751,6 +913,11 @@ class PolygonWindow:
         edges1 = v_next - vertices
         edges2 = v_next_next - v_next
         del v_next, v_next_next
+
+        # The turn tolerance for each vertex: atol times the length of
+        # the first edge
+        tol = np.linalg.norm(edges1, axis=2)
+        tol *= atol
 
         # Work out whether each cell is convex
         if self.spherical:
@@ -798,15 +965,14 @@ class PolygonWindow:
         del edges1, edges2
 
         if cells_have_same_number_of_vertices:
-            anticlockwise = np.all(turns > atol, axis=1)
-            clockwise = np.all(turns < -atol, axis=1)
-            is_convex = anticlockwise | clockwise
+            anticlockwise = np.all(turns > tol, axis=1)
+            clockwise = np.all(turns < -tol, axis=1)
         else:
-            anticlockwise = np.all((turns > atol) | mask, axis=1)
-            clockwise = np.all((turns < -atol) | mask, axis=1)
-            is_convex = (anticlockwise | clockwise) & (n_vertices >= 3)
+            valid = n_vertices >= 3
+            anticlockwise = np.all((turns > tol) | mask, axis=1) & valid
+            clockwise = np.all((turns < -tol) | mask, axis=1) & valid
 
-        return is_convex
+        return anticlockwise | clockwise
 
     def _convert_from_latlon(self, lat, lon):
         """Convert lat/lon points to y/x points in a different CRS.
@@ -836,6 +1002,13 @@ class PolygonWindow:
                 The 1-d y and x arrays.
 
         """
+        for name in ("units_y", "units_x"):
+            if getattr(self, name) is None:
+                raise ValueError(
+                    f"Can't convert latitude_longitude points: {name} "
+                    "must be provided to match the node coordinate units"
+                )
+
         try:
             import pyproj
         except Exception:
@@ -925,12 +1098,39 @@ class PolygonWindow:
 
         Decomposes the concave polygon into sub-triangles.
 
+        The polygon's vertices must be ordered anticlockwise.
+
+        All tolerance tests are equivalent to testing a distance
+        against *atol*, by scaling *atol* by the length of an edge.
+
+        This is deliberately a simple fallback for the relatively few
+        cells not handled by vectorized fan triangulation. Its
+        worst-case cost is O(n**3), where n is the number of vertices
+        in one cell, not the number of mesh cells. Small vertex counts
+        are expected, so the containment loop uses scalar tests with
+        early exit rather than allocating arrays for each candidate
+        ear. Candidate edge vectors and tolerances are computed once.
+        Vectorization or an additional visibility-based fan test
+        should only be introduced after measuring representative
+        fallback cells.
+
+        Adjacent duplicate vertices and vertices lying between their
+        neighbours on a straight line (within the tolerance) are
+        removed before clipping, and again if no ear can be found.
+        Returned indices still refer to the original vertices.
+        Fully degenerate polygons produce no triangles. If no valid
+        ear remains after this cleanup, a `ValueError` is raised
+        rather than emitting an unchecked triangle.
+
         .. versionadded:: NEXTVERSION
 
         :Parameters:
 
             cell_vertices: `numpy.ndarray`
                 Coordinates of each vertex of a polygon.
+
+            atol: `float`
+                The absolute tolerance, expressed as a distance.
 
         :Returns:
 
@@ -940,9 +1140,6 @@ class PolygonWindow:
 
         """
         n_vertices, dim = cell_vertices.shape
-        if n_vertices == 3:
-            return np.array([[0, 1, 2]])
-
         # Define a cross product scalar helper, separately for 3-d and
         # 2-d cases.
         if dim == 3:
@@ -964,8 +1161,11 @@ class PolygonWindow:
                 # np.cross)
                 return float(v1[0] * v2[1] - v1[1] * v2[0])
 
+        def length(v):
+            return float(np.sqrt(np.dot(v, v)))
+
         # Determine winding order (anticlockwise vs. clockwise) from
-        # total signed area
+        # the total signed area.
         total_area = 0.0
         for i in range(n_vertices):
             v1 = cell_vertices[i]
@@ -980,38 +1180,58 @@ class PolygonWindow:
         indices = list(range(n_vertices))
         triangles = []
 
+        def remove_redundant_vertices():
+            changed = True
+            while changed and len(indices) >= 3:
+                changed = False
+                for i in range(len(indices)):
+                    pa = cell_vertices[indices[i - 1]]
+                    pb = cell_vertices[indices[i]]
+                    pc = cell_vertices[indices[(i + 1) % len(indices)]]
+                    e1 = pb - pa
+                    e2 = pc - pb
+                    if (
+                        np.array_equal(pa, pb)
+                        or np.array_equal(pb, pc)
+                        or (
+                            np.dot(e1, e2) >= 0
+                            and abs(cross_scalar(e1, e2))
+                            <= atol * length(pc - pa)
+                        )
+                    ):
+                        indices.pop(i)
+                        changed = True
+                        break
+
         def is_convex(a, b, c):
             v1 = cell_vertices[b] - cell_vertices[a]
             v2 = cell_vertices[c] - cell_vertices[a]
-            return sign * cross_scalar(v1, v2) > atol
+            return sign * cross_scalar(v1, v2) > atol * length(v1)
 
         def contains_no_other_points(a, b, c, idx_list):
             pa, pb, pc = cell_vertices[a], cell_vertices[b], cell_vertices[c]
+            e1 = pb - pa
+            e2 = pc - pb
+            e3 = pa - pc
+            tol1 = -atol * length(e1)
+            tol2 = -atol * length(e2)
+            tol3 = -atol * length(e3)
             for p_idx in idx_list:
                 if p_idx in (a, b, c):
                     continue
 
                 pt = cell_vertices[p_idx]
-                c1 = sign * cross_scalar(pb - pa, pt - pa)
-                c2 = sign * cross_scalar(pc - pb, pt - pb)
-                c3 = sign * cross_scalar(pa - pc, pt - pc)
-                if c1 >= -atol and c2 >= -atol and c3 >= -atol:
+                if (
+                    sign * cross_scalar(e1, pt - pa) >= tol1
+                    and sign * cross_scalar(e2, pt - pb) >= tol2
+                    and sign * cross_scalar(e3, pt - pc) >= tol3
+                ):
                     return False
 
             return True
 
-        # Ear clipping loop
-        #
-        # 'max_ops' doesn't alter execution under normal
-        # conditions. It simply serves as defence-in-depth safety
-        # against infinite loops if edge-case topology bugs or future
-        # refactoring (such as to include geometry cells) ever prevent
-        # indices from shrinking.
-        max_ops = n_vertices * n_vertices
-
-        count = 0
-        while len(indices) > 3 and count < max_ops:
-            count += 1
+        remove_redundant_vertices()
+        while len(indices) > 3:
             ear_found = False
             num_verts = len(indices)
 
@@ -1029,67 +1249,83 @@ class PolygonWindow:
                         ear_found = True
                         break
 
-            # Safety fallback if floating-point edge cases prevent ear
-            # detection
             if not ear_found:
-                triangles.append(indices[:3])
-                # Remove the middle vertex (the "tip" of the ear) of
-                # the triangle
-                indices.pop(1)
+                previous_size = len(indices)
+                remove_redundant_vertices()
+                if len(indices) == previous_size:
+                    raise ValueError(
+                        "No valid ear found after removing redundant "
+                        "vertices; check the polygon geometry and atol"
+                    )
 
         if len(indices) == 3:
-            triangles.append(indices)
+            a, b, c = indices
+            v1 = cell_vertices[b] - cell_vertices[a]
+            v2 = cell_vertices[c] - cell_vertices[a]
+            turn = sign * cross_scalar(v1, v2)
+            tolerance = atol * length(v1)
+            if turn < -tolerance:
+                raise ValueError(
+                    "The final triangle has inconsistent winding; "
+                    "check the polygon geometry and atol"
+                )
+            if turn > tolerance:
+                triangles.append(indices)
 
-        return np.array(triangles, dtype=np.intp)
+        return np.array(triangles, dtype=np.intp).reshape(-1, 3)
 
-    def _PiT_planar_cross_product(self, V1, V2, P):
-        """2-d planar cross product.
+    def _PiT_edge_test(self, V1, V2, P):
+        """Signed edge-side test for points against triangle edges.
 
-        ``(V2 - V1) x (P - V1)``
+        The first returned array is positive when a point lies to the
+        left of the directed edge from V1 to V2 (i.e. on the inside
+        of an anticlockwise triangle), negative when it lies to the
+        right, and zero when it lies on the edge's line. Its
+        magnitude is the distance of the point from the line,
+        multiplied by the second returned array, which is the
+        length of the edge. Comparing the first array with ``atol *
+        second`` is therefore equivalent to comparing the distance
+        of the point from the line with ``atol``, without needing
+        to divide by the edge length (which might be zero for a
+        degenerate triangle).
+
+        In the 2-d planar case, the value is the cross product ``(V2
+        - V1) x (P - V1)``. In the 3-d spherical (unit sphere
+        N-vectors) case it is the scalar triple product ``(V1 x V2)
+        . P``, and the edge length is the magnitude of ``V1 x V2``.
 
         .. versionadded:: NEXTVERSION
 
         :Parameters:
 
-            V1, V2: `numpy.array`, `numpy.array`,
+            V1, V2: `numpy.array`, `numpy.array`
                 The coordinates of the two vertices of an edge of each
-                triangle. Each array must have shape ``(M, 3)`` for M
-                triangles.
+                triangle. Each array must have shape ``(M, N)`` for M
+                triangles in N-d coordinates.
 
             P: `numpy.array`
                 The coordinates of a point to test against each
-                triangle. Must have shape ``(M, 3)`` for M triangles.
+                triangle. Must have shape ``(M, N)``.
+
+        :Returns:
+
+            `numpy.ndarray`, `numpy.ndarray`
+                The edge-side values and the edge lengths, each with
+                shape ``(M,)``.
 
         """
-        return (V2[:, 0] - V1[:, 0]) * (P[:, 1] - V1[:, 1]) - (
-            V2[:, 1] - V1[:, 1]
-        ) * (P[:, 0] - V1[:, 0])
+        if self.spherical:
+            cross = np.cross(V1, V2)
+            value = np.einsum("ij,ij->i", cross, P)
+            length = np.sqrt(np.einsum("ij,ij->i", cross, cross))
+        else:
+            edge = V2 - V1
+            value = edge[:, 0] * (P[:, 1] - V1[:, 1]) - edge[:, 1] * (
+                P[:, 0] - V1[:, 0]
+            )
+            length = np.hypot(edge[:, 0], edge[:, 1])
 
-    def _PiT_scalar_triple_product(self, V1, V2, P):
-        """3-d scalar triple product on unit sphere N-vectors..
-
-        ``(V1 x V2) . P``
-
-        .. versionadded:: NEXTVERSION
-
-        :Parameters:
-
-            V1, V2: `numpy.array`, `numpy.array`,
-
-                The coordinates of the two vertices of an edge of each
-                triangle. Each array must have shape ``(M, 3)`` for M
-                triangles.
-
-            P: `numpy.array`
-                The coordinates of a point to test against each
-                triangle. Must have shape ``(M, 3)`` for M triangles.
-
-        """
-        return (
-            (V1[:, 1] * V2[:, 2] - V1[:, 2] * V2[:, 1]) * P[:, 0]
-            + (V1[:, 2] * V2[:, 0] - V1[:, 0] * V2[:, 2]) * P[:, 1]
-            + (V1[:, 0] * V2[:, 1] - V1[:, 1] * V2[:, 0]) * P[:, 2]
-        )
+        return value, length
 
     def _points_in_triangles(self, triangles, points, atol, anticlockwise):
         """True for each point inside its corresponding triangle.
@@ -1109,12 +1345,12 @@ class PolygonWindow:
                 N)`` for M points in N-d coordinates.
 
             atol: `float`
-                The non-negative tolerance for edge containment tests.
+                The non-negative tolerance for edge containment
+                tests, expressed as a distance from an edge.
 
             anticlockwise: `bool`, optional
-                If True (the default) then triangle vertices are
-                assumed to be ordered anticlockwise, otherwise
-                clockwise.
+                If True then triangle vertices are assumed to be
+                ordered anticlockwise, otherwise clockwise.
 
         :Returns:
 
@@ -1130,16 +1366,15 @@ class PolygonWindow:
         C = triangles[:, 2]
         P = points
 
-        if self.spherical:
-            c0 = self._PiT_scalar_triple_product(A, B, P)
-        else:
-            c0 = self._PiT_planar_cross_product(A, B, P)
+        def passes(V1, V2, P):
+            value, length = self._PiT_edge_test(V1, V2, P)
+            length *= atol
+            if anticlockwise:
+                return value >= -length
 
-        if anticlockwise:
-            inside = c0 >= -atol
-        else:
-            inside = c0 <= atol
+            return value <= length
 
+        inside = passes(A, B, P)
         if not inside.any():
             return inside
 
@@ -1153,17 +1388,7 @@ class PolygonWindow:
         else:
             index = None
 
-        if self.spherical:
-            c1 = self._PiT_scalar_triple_product(B, C, P)
-            c2 = self._PiT_scalar_triple_product(C, A, P)
-        else:
-            c1 = self._PiT_planar_cross_product(B, C, P)
-            c2 = self._PiT_planar_cross_product(C, A, P)
-
-        if anticlockwise:
-            passed = (c1 >= -atol) & (c2 >= -atol)
-        else:
-            passed = (c1 <= atol) & (c2 <= atol)
+        passed = passes(B, C, P) & passes(C, A, P)
 
         if index is None:
             return passed
@@ -1256,9 +1481,15 @@ class PolygonWindow:
                 index is returned for every point, including
                 placeholders for out-of-domain points.
 
-                The out-of-domain placeholder is ``-N``, where ``N``
+                The out-of-domain placeholder is ``-N-1``, where ``N``
                 is the size of the discrete axis, which is always a
                 non-valid index.
+
+                A point on a shared cell boundary may lie in more than
+                one cell. Only the first matching cell found in the
+                nearest-sub-triangle-centroid search is returned; all
+                matches are not returned, and no tie-break is
+                guaranteed for equally near candidates.
 
             k_initial: `int`, optional
                 The number of nearest sub-triangle centroids to query
@@ -1295,13 +1526,47 @@ class PolygonWindow:
         # ------------------------------------------------------------
         # Parse k_initial
         # ------------------------------------------------------------
-        k_start = 0
         k_stop = int(k_initial)
         if k_stop < 1:
             raise ValueError(
                 f"k_initial must be a positive integer. Got: {k_initial!r}"
             )
 
+        y, x = self._parse_points(y, x, latlon)
+        if not y.size:
+            return np.array([], dtype=np.int32)
+
+        return self._locate_points(y, x, unique, k_stop)
+
+    def _parse_points(self, y, x, latlon):
+        """Validate, broadcast and convert coordinates to the mesh CRS.
+
+        .. versionadded:: NEXTVERSION
+
+        :Parameters:
+
+            y: array_like or `None`
+                The Y coordinates of the points to locate. See
+                `locate` for details.
+
+            x: array_like or `None`
+                The X coordinates of the points to locate. See
+                `locate` for details.
+
+            latlon: `bool`
+                Whether the *y* and *x* are points in the
+                latitude_longitude coordinate system that is
+                explicitly or implicitly defined by the domain. See
+                `locate` for details.
+
+        :Returns:
+
+            2-`tuple`
+                The parsed y and x coordinates in 1-d numpy arrays
+                with float64 data type when non-empty. Empty inputs
+                are returned as empty arrays without dtype conversion.
+
+        """
         # ------------------------------------------------------------
         # Parse the y and x points into 1-d float64 numpy arrays with
         # the same number of elements
@@ -1317,13 +1582,11 @@ class PolygonWindow:
 
         if not y.size or not x.size:
             if y.size != x.size:
-                # Return an empty index list if there are no x or y coordinates
                 raise ValueError(
                     f"Incompatible y and x sizes: {y.size} != {x.size}"
                 )
 
-            # Return an empty index list if there are no x or y coordinates
-            return np.array([], dtype=np.int32)
+            return y, x
 
         if self.spherical and y.size and np.abs(y).max() > 90:
             # Spherical polar latitudes (possibly rotated) must be in
@@ -1335,8 +1598,10 @@ class PolygonWindow:
 
         if y.size == 1 and x.size > 1:
             y = np.full_like(x, y, dtype=np.float64)
+            x = x.astype(np.float64, copy=False)
         elif x.size == 1 and y.size > 1:
             x = np.full_like(y, x, dtype=np.float64)
+            y = y.astype(np.float64, copy=False)
         elif y.size != x.size:
             raise ValueError(
                 f"Incompatible y and x sizes: {y.size} != {x.size}"
@@ -1359,13 +1624,48 @@ class PolygonWindow:
             # are not => convert the points to the CRS of the nodes.
             y, x = self._convert_from_latlon(y, x)
 
+        return y, x
+
+    def _locate_points(self, y, x, unique, k_stop):
+        """Prepare mesh-CRS points, search, and format the result.
+
+        .. versionadded:: NEXTVERSION
+
+        :Parameters:
+
+            y: `numpy.ndarray`
+                The 1-d Y coordinates of the points in the mesh
+                coordinate system, as returned by `_parse_points`.
+
+            x: `numpy.ndarray`
+                The 1-d X coordinates of the points in the mesh
+                coordinate system, as returned by `_parse_points`.
+
+            unique: `bool`
+                Whether to return cell indices without duplicates,
+                without placeholders for points that are out-of-domain
+                (i.e that do not lie inside any cell), and sorted into
+                ascending order. See `locate` for details.
+
+            k_stop: `int`
+                The positive initial number of nearest sub-triangle
+                centroids to query, corresponding to *k_initial* in
+                `locate`.
+
+        :Returns:
+
+            `numpy.ndarray`
+                The cell indices for the discrete axis that contain
+                the points. See the *unique* parameter.
+
+        """
         # ------------------------------------------------------------
         # Initialise the output array of indices. It is important that
-        # it is initialised everywhere to -self.n_cells (i.e. a
+        # it is initialised everywhere to -self.n_cells - 1 (i.e. a
         # negative value that is not a valid cell index).
         # ------------------------------------------------------------
         n_points = y.size
-        fill_value = -self.n_cells
+        fill_value = -self.n_cells - 1
         result = np.full(
             n_points, fill_value, dtype=np.min_scalar_type(fill_value)
         )
@@ -1374,6 +1674,8 @@ class PolygonWindow:
         if not n_triangles:
             # There are only degenerate cells, so no points can lie in
             # them
+            if unique:
+                return result[:0]
             return result
 
         # ------------------------------------------------------------
@@ -1399,6 +1701,68 @@ class PolygonWindow:
             Q = np.column_stack([x, y])
 
         del y, x
+
+        out_of_domain = self._query(Q, result, k_stop)
+
+        size = result.size
+        if unique and size:
+            # Remove duplicates, sort, and drop all negative
+            # placeholders
+            dtype = result.dtype
+            seen = np.zeros((self.n_cells,), dtype=bool)
+            if out_of_domain == "yes" or result.min() < 0:
+                # There is at least one out-of-domain point
+                seen[result[result >= 0]] = True
+            else:
+                # There are no out-of-domain points
+                seen[result] = True
+
+            del result
+            result = np.flatnonzero(seen).astype(dtype, copy=False)
+
+        return result
+
+    def _query(self, Q, result, k_stop):
+        """Search triangle centroids, updating cell indices in place.
+
+        For each point, search progressively more distant triangle
+        centroids until a containing triangle is found or the search
+        is exhausted. A matching triangle's parent cell index is
+        written into the corresponding element of *result*.
+
+        .. versionadded:: NEXTVERSION
+
+        :Parameters:
+
+            Q: `numpy.ndarray`
+                Point coordinates with shape ``(n_points, 2)`` for a
+                Cartesian mesh or ``(n_points, 3)`` for unit-sphere
+                N-vectors.
+
+            result: `numpy.ndarray`
+                Writable 1-d integer array with one element per point,
+                initialized to the out-of-domain placeholder
+                ``-self.n_cells - 1``. Matched cell indices are written
+                into this array in place.
+
+            k_stop: `int`
+                The positive initial number of nearest triangle
+                centroids to query. This is increased for points
+                that remain unresolved.
+
+        :Returns:
+
+            `str`
+                ``"yes"`` if a point was found to be out-of-domain
+                because no remaining centroids are within the maximum
+                radius, otherwise ``"maybe"``. The latter does not
+                guarantee that every point was matched: inspect
+                *result* for negative placeholders if necessary.
+
+        """
+        n_points = Q.shape[0]
+        n_triangles = len(self.triangle_nodes)
+        k_start = 0
 
         # Initialise the list of points that have not been resolved,
         # i.e. those points for which it is not yet known whether or
@@ -1542,20 +1906,4 @@ class PolygonWindow:
             k_start = k_stop
             k_stop = k_stop + k_stop
 
-        size = result.size
-        if unique and size:
-            # Remove duplicates, sort, and drop all negative
-            # placeholders
-            dtype = result.dtype
-            seen = np.zeros((self.n_cells,), dtype=bool)
-            if out_of_domain == "yes" or result.min() < 0:
-                # There is at least one out-of-domain point
-                seen[result[result >= 0]] = True
-            else:
-                # There are no out-of-domain points
-                seen[result] = True
-
-            del result
-            result = np.flatnonzero(seen).astype(dtype, copy=False)
-
-        return result
+        return out_of_domain

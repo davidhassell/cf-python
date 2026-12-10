@@ -208,7 +208,6 @@ class UGRIDTest(unittest.TestCase):
         ugrid = cf.example_fields(8, 9, 10)
         face, edge, point = (0, 1, 2)
 
-        tmpfile = "tmpfileu.nc"
         # Test for equality with the fields defined in memory. Only
         # works for face and edge fields.
         for cell in (face, edge):
@@ -332,7 +331,7 @@ class UGRIDTest(unittest.TestCase):
         lat = -89
         lon = 180
         self.assertEqual(cf.locate(lat, lon, f).tolist(), [])
-        self.assertEqual(cf.locate(lat, lon, f, unique=False).tolist(), [-3])
+        self.assertEqual(cf.locate(lat, lon, f, unique=False).tolist(), [-4])
 
         # Get the indices for a subset of points in the mesh and a
         # point outside of the mesh, including duplicates
@@ -341,7 +340,14 @@ class UGRIDTest(unittest.TestCase):
         self.assertEqual(cf.locate(lat, lon, f).tolist(), [0, 1])
         self.assertEqual(
             cf.locate(lat, lon, f, unique=False).tolist(),
-            [0, 1, -3, 0],
+            [0, 1, -4, 0],
+        )
+        self.assertEqual(
+            cf.locate(34, -45.00000001, f, unique=False).tolist(), [-4]
+        )
+        self.assertEqual(
+            cf.locate(34, -45.00000001, f, unique=False, atol=1e-8).tolist(),
+            [0],
         )
 
     def test_UGRID_locate_2(self):
@@ -373,7 +379,7 @@ class UGRIDTest(unittest.TestCase):
 
         result = cf.locate(node_lat, node_lon, g, unique=False).tolist()
         self.assertEqual(
-            result[: node_lat.size - N], [-N] * (node_lat.size - N)
+            result[: node_lat.size - N], [-N - 1] * (node_lat.size - N)
         )
         self.assertEqual(
             result[node_lat.size - N :], list(range(N - 1, -1, -1))
@@ -409,7 +415,7 @@ class UGRIDTest(unittest.TestCase):
         lat = [34.9, 34.4]
         lon = [-44.9, -44.4]
         self.assertEqual(
-            cf.locate(lat, lon, f, unique=False).tolist(), [0, -3]
+            cf.locate(lat, lon, f, unique=False).tolist(), [0, -4]
         )
 
         from cf.ugrid_utils import PolygonWindow
@@ -490,38 +496,95 @@ class UGRIDTest(unittest.TestCase):
         # Points through the W body
         index = locator.locate(y=150, x=x, latlon=False, unique=False)
         self.assertEqual(
-            index.tolist(), [-2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -2]
+            index.tolist(), [-3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -3]
         )
 
         # Points through the U and W arms (a)
         index = locator.locate(y=201, x=x, latlon=False, unique=False)
         self.assertEqual(
-            index.tolist(), [-2, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, -2]
+            index.tolist(), [-3, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, -3]
         )
 
         # Points through the U and W arms (b)
         index = locator.locate(y=299, x=x, latlon=False, unique=False)
         self.assertEqual(
-            index.tolist(), [-2, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, -2]
+            index.tolist(), [-3, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, -3]
         )
 
         # Points through the U body
         index = locator.locate(y=350, x=x, latlon=False, unique=False)
         self.assertEqual(
-            index.tolist(), [-2, -2, -2, 1, 1, 1, 1, 1, 1, -2, -2, -2]
+            index.tolist(), [-3, -3, -3, 1, 1, 1, 1, 1, 1, -3, -3, -3]
         )
 
         # Points through neither U nor W (a)
         index = locator.locate(y=99, x=x, latlon=False, unique=False)
-        self.assertEqual(index.tolist(), [-2] * len(x))
+        self.assertEqual(index.tolist(), [-3] * len(x))
 
         # Points through neither U nor W (b)
         index = locator.locate(y=401, x=x, latlon=False, unique=False)
-        self.assertEqual(index.tolist(), [-2] * len(x))
+        self.assertEqual(index.tolist(), [-3] * len(x))
 
         # Points through neither U nor W (c)
         index = locator.locate(y=401, x=x, latlon=False)
         self.assertEqual(index.tolist(), [])
+
+    def test_UGRID_locate_poles(self):
+        """Locate points in cells surrounding or touching either pole."""
+        for pole in (1, -1):
+            for pole_is_vertex in (False, True):
+                with self.subTest(pole=pole, pole_is_vertex=pole_is_vertex):
+                    f = cf.example_field(8)
+                    topology = f.domain_topology(
+                        filter_by_cell=("face",)
+                    ).array
+                    node_ids = topology.filled(0)
+                    mask = np.ma.getmaskarray(topology)
+
+                    node_latitudes = pole * np.array(
+                        [80, 80, 80, 80, 60, 60, 60]
+                    )
+                    node_longitudes = pole * np.array(
+                        [-90, -180, 0, 90, 0, 90, 135]
+                    )
+                    if pole_is_vertex:
+                        node_latitudes[1] = pole * 90
+
+                    y = f.coordinate("Y")
+                    x = f.coordinate("X")
+                    y.bounds[...] = np.ma.array(
+                        node_latitudes[node_ids], mask=mask
+                    )
+                    x.bounds[...] = np.ma.array(
+                        node_longitudes[node_ids], mask=mask
+                    )
+                    y[...] = pole * np.array([89, 70, 75])
+                    x[...] = pole * np.array([0, 45, 135])
+
+                    self.assertEqual(
+                        cf.locate(
+                            pole * np.array([89, 70, 75, 0]),
+                            pole * np.array([0, 45, 135, 0]),
+                            f,
+                            unique=False,
+                        ).tolist(),
+                        [0, 1, 2, -4],
+                    )
+
+                    longitudes = [-180, -90, 0, 45, 90, 180]
+                    result = cf.locate(pole * 90, longitudes, f, unique=False)
+                    if pole_is_vertex:
+                        self.assertTrue(np.isin(result, [0, 2]).all())
+                    else:
+                        self.assertEqual(
+                            result.tolist(), [0] * len(longitudes)
+                        )
+                        self.assertEqual(
+                            cf.locate(
+                                pole * 89.99, longitudes, f, unique=False
+                            ).tolist(),
+                            [0] * len(longitudes),
+                        )
 
     def test_UGRID_locate_4(self):
         """Test cf.locate with a non-latitude_longitude mesh."""
@@ -600,10 +663,28 @@ class UGRIDTest(unittest.TestCase):
         )
 
         result = cf.locate(lat, lon, g, unique=False).tolist()
-        self.assertEqual(result.count(-g.size), f.size - N)
+        self.assertEqual(result.count(-g.size - 1), f.size - N)
 
         result = cf.locate(rlat, rlon, g, latlon=False, unique=False).tolist()
-        self.assertEqual(result.count(-g.size), f.size - N)
+        self.assertEqual(result.count(-g.size - 1), f.size - N)
+
+        # A non-face latitude_longitude reference may precede the face
+        # coordinate reference in construct order.
+        f_bug = f.copy()
+        cr_key, cr_projected = next(
+            iter(f_bug.coordinate_references(todict=True).items())
+        )
+        f_bug.del_construct(cr_key)
+
+        cr_latlon = cf.CoordinateReference()
+        cr_latlon.set_coordinates(["latitude", "longitude"])
+        cr_latlon.coordinate_conversion.set_parameters(
+            {"grid_mapping_name": "latitude_longitude"}
+        )
+        f_bug.set_construct(cr_latlon)
+        f_bug.set_construct(cr_projected)
+
+        self.assertTrue((cf.locate(lat, lon, f_bug) == i0).all())
 
     def test_UGRID_locate_5(self):
         """Test cf.locate with a triangles-only mesh."""
@@ -655,7 +736,297 @@ class UGRIDTest(unittest.TestCase):
         index = locator.locate(
             200, [100, 150, 200, 250, 300], latlon=False, unique=False
         )
-        self.assertEqual(index.tolist(), [-6, 2, 3, 4, -6])
+        self.assertEqual(index.tolist(), [-7, 2, 3, 4, -7])
+
+    def test_UGRID_locate_6(self):
+        """Test PolygonWindow's distance-based atol."""
+        from cf.ugrid_utils import PolygonWindow
+
+        # atol is a distance, independent of the size of the cell
+        for size in (1, 1e6):
+            nodes_y = [0, 0, size, size]
+            nodes_x = [0, size, size, 0]
+            faces = [[0, 1, 2, 3]]
+            for atol, results in (
+                (0, [-2, -2]),
+                (0.1 * size, [0, -2]),
+            ):
+                locator = PolygonWindow(
+                    nodes_y, nodes_x, faces, cr="Cartesian", atol=atol
+                )
+                index = locator.locate(
+                    0.5 * size,
+                    [1.05 * size, 1.2 * size],
+                    latlon=False,
+                    unique=False,
+                )
+                self.assertEqual(index.tolist(), results)
+
+        # The same on the sphere, for a tiny cell
+        size = np.degrees(1e-6)
+        locator = PolygonWindow([0, 0, size, size], [0, size, size, 0], faces)
+        self.assertEqual(locator.locate(0.5 * size, 1.05 * size).size, 0)
+        locator = PolygonWindow(
+            [0, 0, size, size], [0, size, size, 0], faces, atol=1e-7
+        )
+        self.assertEqual(locator.locate(0.5 * size, 1.05 * size).tolist(), [0])
+        self.assertEqual(locator.locate(0.5 * size, 1.5 * size).size, 0)
+
+        # Vertices lying exactly on the cell's farthest corner are found
+        self.assertEqual(
+            PolygonWindow(
+                [0, 0, size, size], [0, size, size, 0], faces, atol=0
+            ).locate(size, size, unique=False)[0],
+            0,
+        )
+
+    def test_PolygonWindow_debug_timings(self):
+        """Log initialization timings only at debug level."""
+        from unittest.mock import patch
+
+        from cf.ugrid_utils import PolygonWindow
+
+        with cf.log_level("WARNING"):
+            with patch("cf.ugrid_utils.perf_counter") as clock:
+                PolygonWindow(
+                    [0, 0, 1, 1],
+                    [0, 1, 1, 0],
+                    [[0, 1, 2, 3]],
+                    cr="Cartesian",
+                )
+                clock.assert_not_called()
+
+        with cf.log_level("DEBUG"):
+            with self.assertLogs("cf.ugrid_utils", level="DEBUG") as captured:
+                PolygonWindow(
+                    [0, 0, 1, 1],
+                    [0, 1, 1, 0],
+                    [[0, 1, 2, 3]],
+                    cr="Cartesian",
+                )
+
+            messages = "\n".join(captured.output)
+            for stage in (
+                "create node vectors",
+                "check convexity",
+                "fan triangulation",
+                "ear clipping",
+                "centroids calculation",
+                "max_cell_radius calculation",
+                "kd-tree creation",
+                "total initialization",
+            ):
+                with self.subTest(stage=stage):
+                    self.assertIn(stage, messages)
+
+            with self.assertLogs("cf.ugrid_utils", level="DEBUG") as captured:
+                PolygonWindow([], [], np.empty((0, 3), dtype=int))
+
+            self.assertTrue(
+                any("total initialization" in line for line in captured.output)
+            )
+
+            f = cf.example_field(8)
+            with self.assertLogs("cf.ugrid_utils", level="DEBUG") as captured:
+                self.assertEqual(cf.locate(34, -44, f).tolist(), [0])
+
+            self.assertTrue(
+                any("total initialization" in line for line in captured.output)
+            )
+
+    def test_PolygonWindow_out_of_domain_placeholder(self):
+        """Out-of-domain indices must be invalid even for empty meshes."""
+        from cf.ugrid_utils import PolygonWindow
+
+        for n_cells in (0, 1, 127, 128):
+            with self.subTest(n_cells=n_cells):
+                faces = np.tile([[0, 1, 2]], (n_cells, 1))
+                locator = PolygonWindow(
+                    [0, 0, 1], [0, 1, 0], faces, cr="Cartesian"
+                )
+                result = locator.locate(
+                    [2, 3], [2, 3], latlon=False, unique=False
+                )
+                self.assertEqual(result.tolist(), [-n_cells - 1] * 2)
+                self.assertEqual(locator.locate(2, 2, latlon=False).size, 0)
+                with self.assertRaises(IndexError):
+                    np.arange(n_cells)[result]
+
+        faces = np.ma.masked_equal([[0, 1, -1]], -1)
+        locator = PolygonWindow([0, 0], [0, 1], faces, cr="Cartesian")
+        self.assertEqual(
+            locator.locate(
+                [0, 1], [0, 1], latlon=False, unique=False
+            ).tolist(),
+            [-2, -2],
+        )
+        self.assertEqual(locator.locate(0, 0, latlon=False).size, 0)
+
+    def test_PolygonWindow_search_widening(self):
+        """Find points after widening the nearest-centroid search."""
+        from cf.ugrid_utils import PolygonWindow
+
+        locator = PolygonWindow(
+            [0, 0, 100, -0.2, -0.2, -0.1],
+            [0, 100, 0, -0.2, -0.1, -0.2],
+            [[0, 1, 2], [3, 4, 5]],
+            cr="Cartesian",
+        )
+        y = [0.1, -0.18, 300, 0.1]
+        x = [0.1, -0.18, 300, 0.1]
+        for k_initial in (1, 12):
+            with self.subTest(k_initial=k_initial):
+                self.assertEqual(
+                    locator.locate(
+                        y, x, latlon=False, unique=False, k_initial=k_initial
+                    ).tolist(),
+                    [0, 1, -3, 0],
+                )
+                self.assertEqual(
+                    locator.locate(
+                        y, x, latlon=False, k_initial=k_initial
+                    ).tolist(),
+                    [0, 1],
+                )
+
+    def test_PolygonWindow_conversion_units(self):
+        """Test missing node units only raise when conversion is needed."""
+        from cf.ugrid_utils import PolygonWindow
+
+        cr = cf.CoordinateReference()
+        cr.coordinate_conversion.set_parameters(
+            {
+                "grid_mapping_name": "rotated_latitude_longitude",
+                "grid_north_pole_latitude": 38.0,
+                "grid_north_pole_longitude": 190.0,
+            }
+        )
+        degrees = cf.Units("degrees")
+        for units_y, units_x, missing in (
+            (None, None, "units_y"),
+            (None, degrees, "units_y"),
+            (degrees, None, "units_x"),
+        ):
+            with self.subTest(units_y=units_y, units_x=units_x):
+                locator = PolygonWindow(
+                    [0, 0, 1],
+                    [0, 1, 0],
+                    [[0, 1, 2]],
+                    cr=cr,
+                    units_y=units_y,
+                    units_x=units_x,
+                )
+                self.assertEqual(
+                    locator.locate(0.25, 0.25, latlon=False).tolist(), [0]
+                )
+                with self.assertRaisesRegex(ValueError, missing):
+                    locator.locate(0.25, 0.25)
+
+    def test_PolygonWindow_ear_clip(self):
+        """Test redundant vertices and failures during ear clipping."""
+        from cf.ugrid_utils import PolygonWindow
+
+        vertices = np.array(
+            [[1, 3], [0, 3], [0, 0], [3, 0], [3, 1], [1, 1], [1, 1]],
+            dtype=float,
+        )
+        variants = (
+            vertices,
+            np.vstack([vertices, vertices[0]]),
+            np.insert(vertices, 3, [1.5, 0], axis=0),
+        )
+        for cr in ("Cartesian", None):
+            for points in variants:
+                with self.subTest(cr=cr, points=points):
+                    locator = PolygonWindow(
+                        nodes_y=points[:, 1],
+                        nodes_x=points[:, 0],
+                        face_nodes=[np.arange(len(points))],
+                        cr=cr,
+                    )
+                    # Check an interior point and a point outside the
+                    # cell.
+                    self.assertEqual(
+                        locator.locate(
+                            [0.5, 2],
+                            [0.5, 2],
+                            latlon=cr is None,
+                            unique=False,
+                        ).tolist(),
+                        [0, -2],
+                    )
+                    if cr == "Cartesian":
+                        triangles = points[locator.triangle_nodes]
+                        e1 = triangles[:, 1] - triangles[:, 0]
+                        e2 = triangles[:, 2] - triangles[:, 0]
+                        areas = (e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]) / 2
+                        # Every triangle should retain the polygon's
+                        # CCW winding.
+                        self.assertTrue((areas > 0).all())
+                        # Triangles should cover the polygon exactly
+                        # once.
+                        self.assertAlmostEqual(areas.sum(), 5)
+
+        locator = PolygonWindow(
+            [0, 0, 1], [0, 1, 0], [[0, 1, 2]], cr="Cartesian"
+        )
+        for points, atol in (
+            ([[0, 0], [1, 0], [2, 0], [3, 0]], 0),
+            ([[0, 0], [1, 0], [1, 1e-8]], 1e-6),
+        ):
+            result = locator._ear_clip(np.array(points, dtype=float), atol)
+            self.assertEqual(result.shape, (0, 3))
+
+        with self.assertRaisesRegex(ValueError, "No valid ear"):
+            locator._ear_clip(
+                np.array(
+                    [[0, 0], [2, 0], [1, 1], [2, 2], [0, 2], [1, 1]],
+                    dtype=float,
+                ),
+                locator.atol,
+            )
+        with self.assertRaisesRegex(ValueError, "cell 0.*winding"):
+            PolygonWindow(
+                [0, 2, 2, 0],
+                [0, 2, 0, 2],
+                [[0, 1, 2, 3]],
+                cr="Cartesian",
+            )
+
+    def test_PolygonWindow_convexity_blocks(self):
+        """Test convexity blocks with uniform and mixed vertex counts."""
+        from cf.ugrid_utils import PolygonWindow
+
+        faces = np.array(
+            [
+                [0, 1, 2, 3],
+                [0, 1, 4, 3],
+                [0, 1, 1, 3],
+                [0, 1, 2, -1],
+                [0, 1, -1, -1],
+                [-1, -1, -1, -1],
+                [0, 1, 2, 3],
+            ]
+        )
+        mask = faces == -1
+        expected = [True, False, False, True, False, False, True]
+        for cr in ("Cartesian", None):
+            locator = PolygonWindow(
+                nodes_y=[0, 0, 2, 2, 0.5],
+                nodes_x=[0, 2, 2, 0, 0.5],
+                face_nodes=faces[:1],
+                cr=cr,
+            )
+            for block_size in (1, 3, 100_000):
+                for rows in (slice(None), slice(0, 3), slice(0, 0)):
+                    with self.subTest(cr=cr, block_size=block_size, rows=rows):
+                        result = locator._check_convexity(
+                            faces[rows],
+                            mask[rows],
+                            locator.atol,
+                            block_size=block_size,
+                        )
+                        self.assertEqual(result.tolist(), expected[rows])
 
 
 if __name__ == "__main__":

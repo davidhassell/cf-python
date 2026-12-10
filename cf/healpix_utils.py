@@ -587,7 +587,7 @@ def _healpix_locate(
             returned for every point, including placeholders for
             out-of-domain points.
 
-            The out-of-domain placeholder is ``-N``, where ``N`` is
+            The out-of-domain placeholder is ``-N-1``, where ``N`` is
             the size of the discrete axis, which is always a non-valid
             index.
 
@@ -601,15 +601,7 @@ def _healpix_locate(
             operator that is able to do the locating for the domain
             defined by *f*. The operator is a function that takes the
             same *y*, *x*, *latlon*, and *unique* arguments as this
-            function, and also the extra *k_initial* configuration
-            parameter. When multiple `_ugrid_locate` calls for the
-            same field or domain are expected, using the domain
-            operator to do the locating can be much faster. When
-            *return_domain_operator* is True, the *y* and *x*
-            parameters are ignored (so may both be set to `None`), and
-            the *latlon* and *unique* parameters are also ignored.
-
-            For HEALPix cells, using a domain operator gives the same
+            function. Using a domain operator gives the same
             performance as repeated `_healpix_locate` calls.
 
             .. versionadded:: NEXTVERSION
@@ -869,7 +861,7 @@ class HEALPixLocator:
                 index is returned for every point, including
                 placeholders for out-of-domain points.
 
-                The out-of-domain placeholder is ``-N``, where ``N``
+                The out-of-domain placeholder is ``-N-1``, where ``N``
                 is the size of the discrete axis, which is always a
                 non-valid index.
 
@@ -1008,7 +1000,7 @@ class HEALPixLocator:
                     index = np.searchsorted(healpix_index, pix, sorter=sorter)
                     np.clip(index, 0, axis_size - 1, out=index)
                     index = sorter[index]
-                    index[healpix_index[index] != pix] = -axis_size
+                    index[healpix_index[index] != pix] = -axis_size - 1
 
                 size = index.size
                 if unique and size:
