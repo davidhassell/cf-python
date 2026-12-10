@@ -255,7 +255,6 @@ class PolygonWindow:
                 The 1-d X coordinates for the unique mesh nodes.
 
             face_nodes: array-like
-
                 The 2-d integer face_node_connectivity matrix. The
                 node indices must lie in the range [0, N-1], where N
                 is the number of unique nodes (i.e. the size of the
@@ -264,7 +263,6 @@ class PolygonWindow:
                 `numpy` masked array padded with masked elements.
 
             cr: `None` or `CoordinateReference` or `str`, optional
-
                 The definition of the coordinate system of the mesh
                 node coordinates given by *nodes_y* and *nodes_x*. If
                 `None` (the default), then a spherical
@@ -276,14 +274,12 @@ class PolygonWindow:
                 be raised.
 
             cr_latlon: `None` or `CoordinateReference`, optional
-
                 The definition of the latitude_longitude coordinate
                 system when *latlon* is True. If `None` (the default),
                 then the latitude_longitude coordinate system implied
                 *cr* is used.
 
             atol: `float`, optional
-
                 The absolute tolerance used for geometric orientation
                 and degeneracy tests during sub-triangle
                 decomposition, and for point-in-triangle location
@@ -299,7 +295,6 @@ class PolygonWindow:
                 at 64-bit precision.
 
             units_y: `Units`or `None`, optional
-
                 The units of the *nodes_y* coordinates. Only required
                 if the points are defined within a latitude_longitude
                 coordinate system (*latlon* is True) need to be
@@ -307,7 +302,6 @@ class PolygonWindow:
                 the discrete axis cell coordinates.
 
             units_x: `Units` or `None`, optional
-
                 The units of the *nodes_x* coordinates. Only required
                 if the points are defined within a latitude_longitude
                 coordinate system (*latlon* is True) need to be
@@ -436,7 +430,7 @@ class PolygonWindow:
             is_convex = self._check_convexity(face_nodes, mask, self.atol)
             all_cells_are_convex = is_convex.all()
             if timer:
-                print("check_ onvexity", time() - s)
+                print("check_ convexity", time() - s)
                 s = time()
 
             # Pre-allocate output arrays: Any simple polygon with V
@@ -583,10 +577,10 @@ class PolygonWindow:
         #
         # In the 3-d spherical case we use the projected planar
         # centroid, rather than the true spherical area centroid,
-        # becuase it is fast to calculate and guarantted to lie inside
+        # because it is fast to calculate and guaranteed to lie inside
         # the triangle (which is the main requirement here):
         # centroid​=(v1+v2+v3)/∥v1​+v2​+v3​∥. np.einsum("ij,ij->i", s, s)
-        # is an efficient way of calulating ∥s∥=∥v1​+v2​+v3​∥.
+        # is an efficient way of calculating ∥s∥=∥v1​+v2​+v3​∥.
         # ------------------------------------------------------------
         centroids = self.nodes[self.triangle_nodes[:, 0]]
         centroids += self.nodes[self.triangle_nodes[:, 1]]
