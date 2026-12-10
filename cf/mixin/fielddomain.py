@@ -13,6 +13,7 @@ from ..decorators import (
 )
 from ..functions import (
     _DEPRECATION_ERROR_KWARGS,
+    _DEPRECATION_ERROR_METHOD,
     bounds_combination_mode,
     normalize_slice,
 )
@@ -3928,41 +3929,19 @@ class FieldDomain:
     def to_xarray(self, group=True):
         """Convert the {{class}} to an `xarray` dataset.
 
-        {{cf_xarray description}}
-
-        Note that ``ds = f.to_xarray()`` is identical to ``ds =
-        {{package}}.write(f, fmt='XARRAY')``; and multiple
-        {{class_lower}}s may be written to the same `xarray` dataset
-        with `{{package}}.write` (e.g. ``ds = {{package}}.write([f,
-        g], fmt='XARRAY')``). Also, `{{package}}.write` allows a
-        mixture of fields and domains to be written to the
-        same `xarray` dataset.
-
-        An `xarray` dataset can be converted to one or more fields
-        with ``f = {{package}}.from_xarray(ds)``.
+        Deprecated at version 3.22.0 and is no longer
+        available. Use `cf.to_xarray` instead.
 
         .. versionadded:: 3.21.0
 
-        .. seealso:: `{{package}}.from_xarray, `cf.{{class}}List.to_xarray`
-
-        :Parameter:
-
-            group: `bool`, optional
-                If False then create a "flat" dataset, i.e. one with
-                only the root group, regardless of any group structure
-                specified by the netCDF interfaces of the
-                {{class_lower}} and its components. If True (the
-                default) then any sub-groups will be created and
-                populated.
-
-        :Returns:
-
-            {{Returns xarray}}
-
         """
-        from cf.read_write import write
-
-        return write(self, fmt="XARRAY", group=group)
+        _DEPRECATION_ERROR_METHOD(
+            self,
+            "to_xarray",
+            version="3.22.0",
+            removed_at="4.0.0",
+            message="Use the 'cf.to_xarray' function instead.",
+        )  # pragma: no cover
 
     # ----------------------------------------------------------------
     # Aliases

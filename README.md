@@ -95,7 +95,8 @@ of its array manipulation and can:
 * read, write, and create netCDF and CDL datasets containing hierarchical groups,
 * read, write, and create data that have been compressed by convention (i.e. ragged or gathered arrays, or coordinate arrays compressed by subsampling), whilst presenting a view of the data in its uncompressed form,
 * read and write data that are quantized to eliminate false precision,
-* convert field and domain constructs to `xarray` datasets in memory,
+* convert field and domain constructs from and to `xarray` datasets in memory,
+* convert field and domain constructs from and to `iris` cubes,
 * inspect field constructs,
 * test whether two field constructs are the same,
 * modify field construct metadata and data,
@@ -120,7 +121,7 @@ possible, are available with the [cf-plot
 package](https://ncas-cms.github.io/cf-plot), which needs to be
 installed separately to the `cf` package.
 
-![Example outputs of cf-plot displaying selected aspects of `cf` field constructs](docs/source/images/new_gallery_view.png)
+![Example outputs of cf-plot displaying selected aspects of `cf` field constructs](docs/source/images/gallery_v360plus.png)
 
 Command line utilities
 ======================
