@@ -3265,9 +3265,7 @@ def locate(
     UGRID faces, HEALPix cells, and polygon geometry cells are
     supported. For UGRID and polygon geometries with spherical
     coordinates, edges between vertices are treated as minor
-    great-circle arcs. For polygon geometries, each exterior ring
-    must be followed by its interior rings, if any, before another
-    exterior ring of the same cell.
+    great-circle arcs.
 
     .. versionadded:: 3.20.0
 
@@ -3344,13 +3342,10 @@ def locate(
             the size of the discrete axis, which is always a non-valid
             index.
 
-            For UGRID and polygon geometry cells, a point on a shared
-            boundary may lie in more than one cell. Only the first
-            matching cell found in the nearest-sub-triangle-centroid
-            search is returned; all matches are not returned, and no
-            tie-break is guaranteed for equally near candidates.
-            Geometry hole boundaries are included in the surrounding
-            cell, within *atol*.
+            For a point on a shared cell boundary of UGRID or polygon
+            geometry cells, only the first matching cell found in the
+            nearest-sub-triangle-centroid search is returned; all
+            matches are not returned.
 
             For HEALPix grids with nuniq or zuniq indexing schemes,
             *unique* must be True.
@@ -3359,16 +3354,16 @@ def locate(
 
         atol: `float`, optional
             The absolute tolerance, expressed as a distance, used for
-            geometric tests during cell decomposition and point
-            location: The tolerance expands each sub-triangle edge by
-            *atol* in the perpendicular direction for point-in-cell
-            tests. Three consecutive cell vertices are considered to
-            be collinear if the third lies within a distance of
-            *atol* of the line through the first two. The distance is
-            in the units of the node coordinates for a planar
-            coordinate system, or in radians (i.e. on the unit
-            sphere) for a spherical one. For polygon geometries, the
-            boundary of a hole, and points within *atol* of that
+            geometric tests during UGRID and polygon geometry cell
+            decomposition and point location: The tolerance expands
+            each sub-triangle edge by *atol* in the perpendicular
+            direction for point-in-cell tests. Three consecutive cell
+            vertices are considered to be collinear if the third lies
+            within a distance of *atol* of the line through the first
+            two. The distance is in the units of the node coordinates
+            for a planar coordinate system, or in radians (i.e. on the
+            unit sphere) for a spherical one. For polygon geometries,
+            the boundary of a hole, and points within *atol* of that
             boundary, are included in the surrounding cell. The
             default value is set by the `cf.atol` function. Note that
             all internal floating-point calculations are carried out
@@ -3383,29 +3378,21 @@ def locate(
 
             .. versionadded:: NEXTVERSION
 
-            .. versionadded:: NEXTVERSION
-
         return_domain_operator: `bool`, optional
-            If True, return a callable operator for the domain defined
-            by *f* instead of locating points immediately. *f* must be
-            provided. The operator accepts parameters *y*, *x*,
-            *latlon*, and *unique*; a UGRID operator also accepts
-            *k_initial*. The *y*, *x*, and *unique* arguments to
-            `cf.locate` are ignored, and *y* and *x* may be
-            `None`. The *atol* value is used when constructing a UGRID
-            or polygon geometry domain operator, which also accepts
-            *k_initial*.
-
-            Reusing an operator avoids repeating domain setup. For
-            UGRID, it also reuses the triangle centroid kd-tree and
-            can substantially improve performance when locating
-            multiple sets of points. For HEALPix, there is no
-            performance benefit, and *latlon* must still be `True`
-            when creating the operator.
+            If True, return a callable operator for locating points in
+            the domain defined by *f*, instead of locating points
+            immediately. Reusing an operator can improve performance
+            by avoiding repeating domain setup. See the `help` on the
+            returned operator callable for details. The operator is a
+            function that takes the same *y*, *x*, *latlon*, and
+            *unique* arguments as this function, and possibly other
+            configuration parameters. The *y*, *x*, and *unique*
+            arguments to `cf.locate` are ignored (and so *y* and *x*
+            may be `None`).
 
     :Returns:
 
-        `numpy.ndarray` or function
+        `numpy.ndarray` or callable
             The indices for the discrete axis that contain the
             points. See the *unique* parameter.
 
@@ -3514,22 +3501,12 @@ def locate(
 
         # Geometry
         geometry = any(
-            aux.get_geometry(False)
+            aux.get_geometry(False) == "polygon"
             for aux in f.auxiliary_coordinates(
                 filter_by_naxes=(1,), todict=True
             ).values()
         )
         if geometry:
-            if not any(
-                aux.get_geometry(False) == "polygon"
-                for aux in f.auxiliary_coordinates(
-                    filter_by_naxes=(1,), todict=True
-                ).values()
-            ):
-                raise NotImplementedError(
-                    "Can only locate points in polygon geometries"
-                )
-
             from .geometry_utils import _geometry_locate
 
             if atol is None:
@@ -3547,7 +3524,8 @@ def locate(
 
         raise NotImplementedError(
             f"Can't find cell locations for {f!r}: Can only find locations "
-            "for UGRID face, HEALPix, and polygon geometry cells"
+            "for uniquely defined UGRID face, HEALPix, and polygon "
+            "geometry cells"
         )
 
     if f is None:

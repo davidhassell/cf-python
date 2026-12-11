@@ -31,66 +31,26 @@ def _ugrid_locate(
     :Parameters:
 
         y: array_like or `None`
-            The Y coordinates of the points to locate, either in units
-            of degrees north within the domain's (implied)
-            latitude_longitude coordinate system (``latlon=True``), or
-            in the same units and coordinate system as the discrete
-            axis Y cell coordinates (``latlon=False``).
-
-            A scalar or multi-dimensional array is flattened to
-            1-d. If *y* has size 1 and *x* has size greater than 1
-            then *y* is automatically broadcast to the shape of
-            *x*. `None` is equivalent to an empty list.
+            The Y coordinates of the points to locate. See `cf.locate`
+            for details.
 
         x: array_like or `None`
-            The X coordinates of the points to locate, either in units
-            of degrees east within the domain's (implied)
-            latitude_longitude coordinate system (``latlon=True``), or
-            in the same units and coordinate system as the discrete
-            axis X cell coordinates (``latlon=False``).
+            The X coordinates of the points to locate. See `cf.locate`
+            for details.
 
-            A scalar or multi-dimensional array is flattened to
-            1-d. If *x* has size 1 and *y* has size greater than 1
-            then *x* is automatically broadcast to the shape of
-            *y*. `None` is equivalent to an empty list.
-
-        f: `Field` or `Domain` or `None`, optional
-            The field or domain containing the horizontal UGRID grid.
-
-            If `None` (the default) then a callable function is
-            returned, which when called with a field or domain as its
-            only positional argument returns the indices for that
-            field, i.e ``cf.locate(y, x, f)`` is equivalent to
-            ``cf.locate(y, x)(f)``. This returned function may be used
-            as a condition in the field or domain's `subspace` and
-            `indices` methods, for instance
-            ``f.subspace(X=cf.locate(0, 45))`` is equivalent to
-            ``f.subspace(X=cf.locate(0, 45, f))``.
+        f: `Field` or `Domain`
+            The field or domain containing the polygon geometries. See
+            `cf.locate` for details.
 
         latlon: `bool`, optional
-            If True (the default) then *y* and *x* are points in the
-            latitude_longitude coordinate system that is explicitly or
-            implicitly defined by the domain. If False then *y* and
-            *x* are points in the coordinate system of the discrete
-            axis cell coordinates.
-
-            When the discrete axis cell coordinates have a
-            latitude_longitude coordinate system, *latlon* must be
-            True.
-
-            When the discrete axis cell coordinates have a
-            non-latitude_longitude coordinate system, it is still
-            allowed to provide *y* and *x* points in latitude and
-            longitude by setting *latlon* to True. In this case, the
-            latitude and longitude points will be automatically
-            converted to equivalent points in the coordinate system of
-            the discrete axis cell coordinates.
+            Whether the points are latitude and longitude
+            coordinates. See `cf.locate` for details.
 
         unique: `bool`, optional
             If True (the default) then return cell indices without
             duplicates, without placeholders for points that are
             out-of-domain (i.e that do not lie inside any cell), and
-            sorted into ascending order. If False then an index is
+            sorted into ascending order.  If False then an index is
             returned for every point, including placeholders for
             out-of-domain points.
 
@@ -98,40 +58,37 @@ def _ugrid_locate(
             the size of the discrete axis, which is always a non-valid
             index.
 
-            A point on a shared cell boundary may lie in more than one
-            cell. Only the first matching cell found in the
-            nearest-sub-triangle-centroid search is returned; all
-            matches are not returned, and no tie-break is guaranteed
-            for equally near candidates.
+            For a point on a shared cell boundary, only the first
+            matching cell found in the nearest-sub-triangle-centroid
+            search is returned; all matches are not returned.
 
         atol: `float`, optional
             The absolute tolerance, expressed as a distance, used for
             geometric tests during cell decomposition and point
-            location. See `cf.locate` for details. The default value
-            is set by the `cf.atol` function.
+            location: The tolerance expands each sub-triangle edge by
+            *atol* in the perpendicular direction for point-in-cell
+            tests. Three consecutive cell vertices are considered to
+            be collinear if the third lies within a distance of *atol*
+            of the line through the first two. The distance is in the
+            units of the node coordinates for a planar coordinate
+            system, or in radians (i.e. on the unit sphere) for a
+            spherical one. The default value is set by the `cf.atol`
+            function. Note that all internal floating-point
+            calculations are carried out at 64-bit precision.
 
         return_domain_operator: `bool`, optional
-            If True then do not locate cells, but return a callable
-            operator that is able to do the locating for the domain
-            defined by *f*. The operator is a function that takes the
-            same *y*, *x*, *latlon*, and *unique* arguments as this
-            function, and also the extra *k_initial* configuration
-            parameter. When multiple `_ugrid_locate` calls for the
-            same field or domain are expected, using the domain
-            operator to do the locating can be much faster. When
-            *return_domain_operator* is True, the *y* and *x*
-            parameters are ignored (so may both be set to `None`), and
-            the *latlon* and *unique* parameters are also ignored.
+            If True, return a callable operator for locating points in
+            the UGRID domain defined by *f*, instead of locating
+            points immediately. Reusing an operator can improve
+            performance by avoiding repeating domain setup. See the
+            `help` on the returned operator callable for details. The
+            operator is a function that takes the same *y*, *x*,
+            *latlon*, and *unique* arguments as this function, and
+            also the extra *k_initial* configuration parameter. The
+            *y*, *x*, and *unique* arguments to `_ugrid_locate` are
+            ignored (and so *y* and *x* may be `None`).
 
-            Using a domain operator can give a large increase in
-            performance over repeated `_ugrid_locate` calls, because
-            the kd-tree used in the location of the points is cached
-            inside the domain operator, and so does not need to be
-            recreated each time a set of points is located.
-
-    :Returns:
-
-        `numpy.ndarray` or function
+        `numpy.ndarray` or callable
             The cell indices for the discrete axis that contain the
             points. See the *unique* parameter.
 
@@ -158,8 +115,9 @@ def _ugrid_locate(
         nodes_x, nodes_y = nodes
     else:
         raise ValueError(
+            f"Can't find cell locations for {f!r}: "
             "Can't locate points for a UGRID domain that does not have "
-            f"well-defined X and Y node coordinates: {f!r}"
+            f"well-defined X and Y node coordinates"
         )
 
     # Find the coordinate references for the UGRID face cell
@@ -177,8 +135,8 @@ def _ugrid_locate(
         coordinate_keys = [k for k, c in coordinates.items() if c.X or c.Y]
         if len(coordinate_keys) != 2:
             raise ValueError(
-                "Can't locate points: There are not both X and Y "
-                f"face cell auxiliary coordinate constructs in {f!r}"
+                f"Can't find cell locations for {f!r}: "
+                "There are not both X and Y face cell coordinates"
             )
 
         # Find the coordinate references
@@ -188,9 +146,9 @@ def _ugrid_locate(
                     cr = c
                 else:
                     raise ValueError(
-                        "Can't locate points: There are two coordinate "
-                        "reference constructs for the X and Y face cell "
-                        f"auxiliary coordinate constructs in {f!r}"
+                        f"Can't find cell locations for {f!r}: "
+                        "There are two coordinate reference constructs for "
+                        "the X and Y face cell coordinates"
                     )
             elif c.identity("") == "grid_mapping_name:latitude_longitude":
                 cr_latlon = c
@@ -243,7 +201,7 @@ class PolygonWindow:
         self,
         nodes_y,
         nodes_x,
-        face_nodes,
+        polygon_nodes,
         cr=None,
         cr_latlon=None,
         atol=None,
@@ -263,18 +221,21 @@ class PolygonWindow:
             nodes_x: array-like
                 The 1-d X coordinates of the nodes.
 
-            face_nodes: array-like
-                The 2-d integer ring-node connectivity matrix. For
-                UGRID each row represents a face. For polygon
-                geometries each row represents one exterior or
-                interior ring. The node indices must lie in the range
-                [0, N-1], where N is the size of *nodes_y* and
-                *nodes_x*. If some rings have fewer vertices than
-                others then *face_nodes* must be a `numpy` masked
-                array padded with masked elements.
+            polygon_nodes: array-like
+                A 2-d array of integer indices into *nodes_y* and
+                *nodes_x*. Each row gives the vertices of a UGRID face
+                or an exterior or interior polygon ring, in boundary
+                order. Indices must be in the range [0, N-1], where N
+                is the size of *nodes_y* and *nodes_x*. If rows have
+                different numbers of vertices, *polygon_nodes* must be a
+                `numpy` masked array padded with masked elements.
+
+                Vertices are assumed to be ordered anticlockwise for
+                UGRID faces and exterior rings, and clockwise for
+                interior rings. This ordering is not checked.
 
             cell_indices: array-like, optional
-                The cell index for each row of *face_nodes*. Rows for
+                The cell index for each row of *polygon_nodes*. Rows for
                 a cell must be consecutive. By default each row is a
                 separate cell.
 
@@ -286,7 +247,7 @@ class PolygonWindow:
 
             n_cells: `int`, optional
                 The number of cells, including any without rings.
-                Defaults to the number of rows of *face_nodes*, or one
+                Defaults to the number of rows of *polygon_nodes*, or one
                 more than the largest value of *cell_indices*.
 
             cr: `None` or `CoordinateReference` or `str`, optional
@@ -386,13 +347,14 @@ class PolygonWindow:
             "rotated_latitude_longitude",
         )
 
+        # UGRID needs no ring preparation or hole handling.
         geometry = cell_indices is not None or interior_ring is not None
         if geometry:
-            face_nodes, cell_indices, interior_ring, n_cells = (
+            polygon_nodes, cell_indices, interior_ring, n_cells = (
                 self._prepare_rings(
                     nodes_y,
                     nodes_x,
-                    face_nodes,
+                    polygon_nodes,
                     cell_indices,
                     interior_ring,
                     n_cells,
@@ -405,12 +367,13 @@ class PolygonWindow:
             logger.debug("PolygonWindow: create node vectors: %.6f s", now - s)
             s = now
 
-        s = self._triangulate(face_nodes, s)
+        s = self._triangulate(polygon_nodes, s)
         self.hole_parts = {}
         self.triangle_parts = None
         if geometry:
+            # Keep hole triangles separate from the exterior search tree.
             self._set_ring_parents(
-                face_nodes, cell_indices, interior_ring, n_cells
+                polygon_nodes, cell_indices, interior_ring, n_cells
             )
         elif n_cells is not None and n_cells != self.n_cells:
             raise ValueError("n_cells must equal the number of faces")
@@ -426,7 +389,7 @@ class PolygonWindow:
         self,
         nodes_y,
         nodes_x,
-        face_nodes,
+        polygon_nodes,
         cell_indices,
         interior_ring,
         n_cells,
@@ -443,8 +406,8 @@ class PolygonWindow:
             nodes_y, nodes_x: array_like
                 The Y and X node coordinates.
 
-            face_nodes: array_like
-                The masked ring-node connectivity array.
+            polygon_nodes: array_like
+                The masked array of node indices for each polygon.
 
             cell_indices: array_like or `None`
                 The cell index for each ring.
@@ -458,15 +421,15 @@ class PolygonWindow:
         :Returns:
 
             `tuple`
-                Normalized connectivity, cell indices, interior-ring
-                flags, and number of cells.
+                Normalized polygon node indices, cell indices,
+                interior-ring flags, and number of cells.
 
         """
-        face_nodes = np.ma.array(face_nodes, copy=True)
-        if face_nodes.ndim != 2:
-            raise ValueError("face_nodes must be a two-dimensional array")
+        polygon_nodes = np.ma.array(polygon_nodes, copy=True)
+        if polygon_nodes.ndim != 2:
+            raise ValueError("polygon_nodes must be a two-dimensional array")
 
-        n_rings = face_nodes.shape[0]
+        n_rings = polygon_nodes.shape[0]
         if cell_indices is None:
             cell_indices = np.arange(n_rings)
         else:
@@ -505,6 +468,7 @@ class PolygonWindow:
 
             interior_ring = interior_ring.astype(bool)
 
+        # Validate ring ordering and normalize the vertices.
         nodes_y = np.asarray(nodes_y)
         nodes_x = np.asarray(nodes_x)
         for i in range(n_rings):
@@ -513,7 +477,7 @@ class PolygonWindow:
             ):
                 raise ValueError("An interior ring must follow its exterior")
 
-            ids = face_nodes[i].compressed()
+            ids = polygon_nodes[i].compressed()
             if ids.size and (
                 ids.dtype.kind not in "iu"
                 or (ids < 0).any()
@@ -522,6 +486,7 @@ class PolygonWindow:
             ):
                 raise ValueError("Ring node indices are out of range")
 
+            # Remove an explicit closing vertex, if present.
             if (
                 ids.size > 1
                 and nodes_y[ids[0]] == nodes_y[ids[-1]]
@@ -529,22 +494,24 @@ class PolygonWindow:
             ):
                 ids = ids[:-1]
 
+            # Triangulation expects anticlockwise vertex order.
             if interior_ring[i]:
                 ids = ids[::-1]
 
-            face_nodes[i] = np.ma.masked
-            face_nodes[i, : ids.size] = ids
+            polygon_nodes[i] = np.ma.masked
+            polygon_nodes[i, : ids.size] = ids
 
-        if face_nodes.shape[1] < 3:
+        if polygon_nodes.shape[1] < 3:
             padding = np.ma.masked_all(
-                (n_rings, 3 - face_nodes.shape[1]), dtype=face_nodes.dtype
+                (n_rings, 3 - polygon_nodes.shape[1]),
+                dtype=polygon_nodes.dtype,
             )
-            face_nodes = np.ma.concatenate((face_nodes, padding), axis=1)
+            polygon_nodes = np.ma.concatenate((polygon_nodes, padding), axis=1)
 
-        return face_nodes, cell_indices, interior_ring, int(n_cells)
+        return polygon_nodes, cell_indices, interior_ring, int(n_cells)
 
     def _set_ring_parents(
-        self, face_nodes, cell_indices, interior_ring, n_cells
+        self, polygon_nodes, cell_indices, interior_ring, n_cells
     ):
         """Separate hole triangles and map exterior triangles to cells.
 
@@ -552,8 +519,8 @@ class PolygonWindow:
 
         :Parameters:
 
-            face_nodes: `numpy.ma.MaskedArray`
-                Normalized ring-node connectivity.
+            polygon_nodes: `numpy.ma.MaskedArray`
+                Normalized node indices for each polygon.
 
             cell_indices: `numpy.ndarray`
                 The cell index of each ring.
@@ -569,6 +536,7 @@ class PolygonWindow:
             `None`
 
         """
+        # Triangle parents initially identify rings rather than cells.
         ring_triangles = self.triangle_nodes
         ring_parents = self.triangle_parents
         exterior = None
@@ -579,11 +547,13 @@ class PolygonWindow:
 
             triangles = ring_triangles[ring_parents == ring]
             if triangles.size:
-                ids = face_nodes[ring].compressed()
+                ids = polygon_nodes[ring].compressed()
                 self.hole_parts.setdefault(exterior, []).append(
                     (triangles, self.nodes[ids])
                 )
 
+        # Map exterior triangles to cells, retaining their ring indices
+        # so each candidate can be checked against its own holes.
         is_exterior = ~interior_ring[ring_parents]
         self.triangle_parts = ring_parents[is_exterior]
         self.triangle_nodes = ring_triangles[is_exterior]
@@ -638,8 +608,8 @@ class PolygonWindow:
 
         del nodes_x, nodes_y
 
-    def _triangulate(self, face_nodes, s):
-        """Populate triangle node and parent arrays for the mesh.
+    def _triangulate(self, polygon_nodes, s):
+        """Populate triangle node and parent arrays for the polygons.
 
         Triangular cells are used directly, convex polygons are
         triangulated as fans, and other polygons are triangulated by
@@ -650,9 +620,10 @@ class PolygonWindow:
 
         :Parameters:
 
-            face_nodes: array_like
-                The 2-d face-node connectivity array. Missing vertices
-                must be masked. See `__init__` for details.
+            polygon_nodes: array_like
+                The 2-d array of node indices for each polygon.
+                Missing vertices must be masked. See `__init__` for
+                details.
 
             s: `float` or `None`
                 Start time for the next timing interval, in seconds
@@ -667,19 +638,18 @@ class PolygonWindow:
                 unchanged when no timing is performed.
 
         """
-        # Get the face_node_connectivity Boolean mask (True only where
-        # a cell has fewer than the maximum number of vertices per
-        # cell)
-        face_nodes = np.asanyarray(face_nodes)
-        mask = np.ma.getmaskarray(face_nodes)
+        # Get the Boolean mask for polygons with fewer than the
+        # maximum number of vertices.
+        polygon_nodes = np.asanyarray(polygon_nodes)
+        mask = np.ma.getmaskarray(polygon_nodes)
 
-        if np.ma.isMA(face_nodes):
+        if np.ma.isMA(polygon_nodes):
             # Fill missing values with -1. It is important that this
             # fill value is a valid index of 'self.nodes', a fact that
             # gets used in `_check_convexity`.
-            face_nodes = face_nodes.filled(-1)
+            polygon_nodes = polygon_nodes.filled(-1)
 
-        self.n_cells, self.max_vertices = face_nodes.shape
+        self.n_cells, self.max_vertices = polygon_nodes.shape
 
         # Find out if each cell is concave or convex
         parents_base = np.arange(
@@ -694,12 +664,12 @@ class PolygonWindow:
             if not mask.any():
                 # All cells have 3 vertices (though some might still be
                 # geometrically degenerate)
-                self.triangle_nodes = face_nodes
+                self.triangle_nodes = polygon_nodes
                 self.triangle_parents = parents_base
             else:
                 # Skip cells with fewer than 3 valid vertices
                 valid = (~mask).all(axis=1)
-                self.triangle_nodes = face_nodes[valid]
+                self.triangle_nodes = polygon_nodes[valid]
                 self.triangle_parents = parents_base[valid]
 
             all_cells_are_convex = True
@@ -708,7 +678,7 @@ class PolygonWindow:
             # Some cells are not triangles => Some cells might not be
             # convex, and we will need to do some sub-triangulation
             # --------------------------------------------------------
-            is_convex = self._check_convexity(face_nodes, mask, self.atol)
+            is_convex = self._check_convexity(polygon_nodes, mask, self.atol)
             all_cells_are_convex = is_convex.all()
             if s is not None:
                 now = perf_counter()
@@ -725,7 +695,7 @@ class PolygonWindow:
                 )
 
             self.triangle_nodes = np.empty(
-                (max_triangles, 3), dtype=face_nodes.dtype
+                (max_triangles, 3), dtype=polygon_nodes.dtype
             )
             self.triangle_parents = np.empty(
                 max_triangles, dtype=parents_base.dtype
@@ -734,7 +704,7 @@ class PolygonWindow:
 
             # Triangulation of convex polygons using fan triangulation
             # (https://en.wikipedia.org/wiki/Fan_triangulation)
-            convex_faces = face_nodes
+            convex_faces = polygon_nodes
             convex_mask = mask
             convex_parents = parents_base
             if not all_cells_are_convex:
@@ -825,18 +795,20 @@ class PolygonWindow:
 
             for f_index in concave_indices:
                 row_mask = mask[f_index]
-                valid_node_ids = face_nodes[f_index, ~row_mask]
+                valid_node_ids = polygon_nodes[f_index, ~row_mask]
                 if len(valid_node_ids) < 3:
                     # Skip degenerate cells
                     continue
 
                 # Coordinates of each vertex of this cell
-                face_vertices = self.nodes[valid_node_ids]
+                polygon_vertices = self.nodes[valid_node_ids]
 
                 # 2-d array of the 0-indexed relative vertex positions of
                 # the sub-triangles within the polygon
                 try:
-                    local_triangles = self._ear_clip(face_vertices, self.atol)
+                    local_triangles = self._ear_clip(
+                        polygon_vertices, self.atol
+                    )
                 except ValueError as error:
                     raise ValueError(
                         f"Can't triangulate cell {f_index}: {error}"
@@ -981,7 +953,7 @@ class PolygonWindow:
                 "PolygonWindow: kd-tree creation: %.6f s", perf_counter() - s
             )
 
-    def _check_convexity(self, face_nodes, mask, atol, block_size=100_000):
+    def _check_convexity(self, polygon_nodes, mask, atol, block_size=100_000):
         """Convexity check for all cells.
 
         :Method:
@@ -1019,17 +991,15 @@ class PolygonWindow:
 
         :Parameters:
 
-            face_nodes: `numpy.array`
-                The face_node_connectivity array with shape (n_cells,
-                max_vertices) that contains the node index of each
-                vertex of each cell, padded with ``-1`` when a cell
-                has fewer than `max_vertices` vertices.
+            polygon_nodes: `numpy.array`
+                The array of node indices with shape (n_polygons,
+                max_vertices), padded with ``-1`` when a polygon has
+                fewer than `max_vertices` vertices.
 
             mask: `numpy.array`
-                The face_node_connectivity mask that has the same
-                shape as *face_nodes* and is False for each valid
-                vertex of each cell, and True where *face_nodes* is
-                padded with ``-1`` for missing vertices.
+                The mask with the same shape as *polygon_nodes*. False
+                for each valid vertex, and True where *polygon_nodes*
+                is padded with ``-1`` for missing vertices.
 
             atol: `float`
                 The positive absolute tolerance used to assess the turn
@@ -1056,27 +1026,27 @@ class PolygonWindow:
                 convex cells and False otherwise.
 
         """
-        if face_nodes.shape[1] <= 3:
+        if polygon_nodes.shape[1] <= 3:
             # All cells are triangles (or degenerate)
             return (~mask).all(axis=1)
 
-        n_cells = face_nodes.shape[0]
+        n_cells = polygon_nodes.shape[0]
         is_convex = np.empty(n_cells, dtype=bool)
         for start in range(0, n_cells, block_size):
             stop = min(start + block_size, n_cells)
             is_convex[start:stop] = self._check_convexity_block(
-                face_nodes[start:stop], mask[start:stop], atol
+                polygon_nodes[start:stop], mask[start:stop], atol
             )
 
         return is_convex
 
-    def _check_convexity_block(self, face_nodes, mask, atol):
+    def _check_convexity_block(self, polygon_nodes, mask, atol):
         """Check convexity for a block of cells.
 
         The arguments and return value are as for `_check_convexity`,
         restricted to the cells in this block.
         """
-        n_cells, max_vertices = face_nodes.shape
+        n_cells, max_vertices = polygon_nodes.shape
 
         # Coordinates of cell's vertices, with shape (n_cells,
         # max_vertices, N) for N-d coordinates.
@@ -1085,7 +1055,7 @@ class PolygonWindow:
         # array is padded with an arbitrary value, and these dummy
         # vertices are ignored later on by applying the 'mask' Boolean
         # array.
-        vertices = self.nodes[face_nodes]
+        vertices = self.nodes[polygon_nodes]
 
         cells_have_same_number_of_vertices = not mask.any()
         if cells_have_same_number_of_vertices:
@@ -1630,6 +1600,7 @@ class PolygonWindow:
         """
         inside_hole = np.zeros(points.shape[0], dtype=bool)
         for triangles, vertices in self.hole_parts.get(part, ()):
+            # Test the union of the triangles forming this hole.
             inside = np.zeros(points.shape[0], dtype=bool)
             for triangle in triangles:
                 pending = ~inside
@@ -1644,6 +1615,8 @@ class PolygonWindow:
                     vertices_triangle, points[indices], 0.0, True
                 )
 
+            # Include points near the actual ring boundary, not the
+            # internal edges introduced by triangulation.
             if inside.any():
                 indices = np.flatnonzero(inside)
                 on_boundary = self._points_near_ring(points[indices], vertices)
@@ -1679,6 +1652,8 @@ class PolygonWindow:
         near = np.zeros(points.shape[0], dtype=bool)
         for a, b in zip(vertices, np.roll(vertices, -1, axis=0)):
             if self.spherical:
+                # Project onto the great circle and check that the
+                # projection lies on the minor arc.
                 normal = np.cross(a, b)
                 norm = np.linalg.norm(normal)
                 if norm:
@@ -1694,6 +1669,7 @@ class PolygonWindow:
                     distance = np.arctan2(np.abs(signed), projected_norm)
                     near |= on_arc & (distance <= self.atol)
 
+                # The nearest point may be an endpoint of the arc.
                 for endpoint in (a, b):
                     distance = np.arctan2(
                         np.linalg.norm(np.cross(points, endpoint), axis=1),
@@ -1704,6 +1680,7 @@ class PolygonWindow:
                 edge = b - a
                 length_squared = edge @ edge
                 if length_squared:
+                    # Restrict the projection to the line segment.
                     t = np.clip((points - a) @ edge / length_squared, 0, 1)
                     distance = np.linalg.norm(
                         points - (a + t[:, None] * edge), axis=1
@@ -1716,27 +1693,29 @@ class PolygonWindow:
         return near
 
     def locate(self, y, x, latlon=True, unique=True, k_initial=12):
-        """Locate UGRID cells containing points.
+        """Locate polygon cells containing points.
 
-        The cells are defined by a horizontal UGRID discrete axis that
-        has 1-d coordinates.
+        The cells are defined by a horizontal discrete axis that has
+        1-d coordinates.
 
         The points are defined either within the domain's
         latitude_longitude coordinate system (*latlon* is True), or
-        else within the coordinate system that defines the UGRID
-        discrete axis cell coordinates (*latlon* is False).
+        else within the coordinate system that defines the discrete
+        axis cell coordinates (*latlon* is False).
 
         Works for concave, convex, and multipart cells, including
-        cells with holes. Hole boundaries are included in the cell.
+        cells with holes. Hole boundaries are included in the cell,
+        within the tolerance set during initialization.
 
         :Method:
 
-        Grid cells are internally decomposed into non-overlapping
-        sub-triangles. For each target point, the *k_initial*
-        sub-triangles whose centroids are closest to the point are
-        initially retrieved and tested for containment. If no match is
-        found, and the point has not been identified as being
-        out-of-domain, then more sub-triangles with farther-away
+        Exterior rings are internally decomposed into sub-triangles.
+        For each target point, the *k_initial* sub-triangles whose
+        centroids are closest to the point are initially retrieved and
+        tested for containment. A point inside a sub-triangle is also
+        checked against any holes belonging to its exterior ring. If
+        no match is found, and the point has not been identified as
+        being out-of-domain, then more sub-triangles with farther-away
         centroids are included, until a match is found or the point
         has been identified as not lying in any cell.
 
@@ -1804,11 +1783,10 @@ class PolygonWindow:
                 is the size of the discrete axis, which is always a
                 non-valid index.
 
-                A point on a shared cell boundary may lie in more than
-                one cell. Only the first matching cell found in the
+                For a point on a shared cell boundary, only the first
+                matching cell found in the
                 nearest-sub-triangle-centroid search is returned; all
-                matches are not returned, and no tie-break is
-                guaranteed for equally near candidates.
+                matches are not returned.
 
             k_initial: `int`, optional
                 The number of nearest sub-triangle centroids to query
@@ -1946,19 +1924,22 @@ class PolygonWindow:
         return y, x
 
     def _locate_points(self, y, x, unique, k_stop):
-        """Prepare mesh-CRS points, search, and format the result.
+        """Locate points in the cell coordinate system.
+
+        Convert the parsed coordinates to Cartesian or unit-sphere
+        vectors, search for containing cells, and format the result.
 
         .. versionadded:: NEXTVERSION
 
         :Parameters:
 
             y: `numpy.ndarray`
-                The 1-d Y coordinates of the points in the mesh
-                coordinate system, as returned by `_parse_points`.
+                The 1-d Y coordinates of the points in the coordinate
+                system of the cells, as returned by `_parse_points`.
 
             x: `numpy.ndarray`
-                The 1-d X coordinates of the points in the mesh
-                coordinate system, as returned by `_parse_points`.
+                The 1-d X coordinates of the points in the coordinate
+                system of the cells, as returned by `_parse_points`.
 
             unique: `bool`
                 Whether to return cell indices without duplicates,
@@ -2193,6 +2174,10 @@ class PolygonWindow:
                     True,
                 )
 
+                # Reject matches inside holes of the candidate exterior
+                # ring. Unmatched points remain in the search, since
+                # another exterior (even in the same cell) may contain
+                # them.
                 if self.hole_parts and inside.any():
                     parts = self.triangle_parts[t_indices]
                     for part in np.unique(parts[inside]):

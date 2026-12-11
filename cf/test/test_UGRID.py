@@ -120,7 +120,7 @@ class UGRIDTest(unittest.TestCase):
                     locator = PolygonWindow(
                         nodes_y=points[:, 1],
                         nodes_x=points[:, 0],
-                        face_nodes=faces,
+                        polygon_nodes=faces,
                         cr=cr,
                         atol=atol,
                         cell_indices=[0, 0, 0, island_cell],
@@ -180,7 +180,7 @@ class UGRIDTest(unittest.TestCase):
             PolygonWindow(
                 nodes_y=[0, 0, 1],
                 nodes_x=[0, 1, 0],
-                face_nodes=[[0, 1, 2]],
+                polygon_nodes=[[0, 1, 2]],
                 cr="Cartesian",
                 cell_indices=[0],
                 interior_ring=[1],
@@ -617,7 +617,7 @@ class UGRIDTest(unittest.TestCase):
                 200,
                 500,
             ],
-            face_nodes=np.ma.masked_equal(
+            polygon_nodes=np.ma.masked_equal(
                 [
                     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],  # W
                     [12, 10, 9, 8, 7, 6, 5, 13, -1, -1, -1, -1],  # U
@@ -856,7 +856,7 @@ class UGRIDTest(unittest.TestCase):
         locator = PolygonWindow(
             nodes_y=[100, 100, 300, 300, 100, -100],
             nodes_x=[100, 200, 150, 250, 300, 250],
-            face_nodes=np.ma.masked_equal(
+            polygon_nodes=np.ma.masked_equal(
                 [
                     [0, 1, 1],  # Degenerate cell
                     [0, 1, -1],  # Degenerate cell
@@ -1078,7 +1078,7 @@ class UGRIDTest(unittest.TestCase):
                     locator = PolygonWindow(
                         nodes_y=points[:, 1],
                         nodes_x=points[:, 0],
-                        face_nodes=[np.arange(len(points))],
+                        polygon_nodes=[np.arange(len(points))],
                         cr=cr,
                     )
                     # Check an interior point and a point outside the
@@ -1151,7 +1151,7 @@ class UGRIDTest(unittest.TestCase):
             locator = PolygonWindow(
                 nodes_y=[0, 0, 2, 2, 0.5],
                 nodes_x=[0, 2, 2, 0, 0.5],
-                face_nodes=faces[:1],
+                polygon_nodes=faces[:1],
                 cr=cr,
             )
             for block_size in (1, 3, 100_000):
