@@ -5,6 +5,7 @@ import itertools
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import netCDF4
 import numpy as np
@@ -91,6 +92,142 @@ class UGRIDTest(unittest.TestCase):
         #
         # < ... test code ... >
         # cf.log_level('DISABLE')
+
+    def test_PolygonWindow_geometry_rings(self):
+        """Test holes, multipart cells, islands and hole boundaries."""
+        from cf.ugrid_utils import PolygonWindow
+
+        rings = [
+            [(0, 0), (10, 0), (10, 10), (0, 10), (0, 0)],
+            [(3, 3), (3, 8), (8, 8), (8, 3), (3, 3)],
+            [(1, 1), (1, 2), (2, 2), (2, 1), (1, 1)],
+            [(4, 3.1), (7, 3.1), (7, 7), (4, 7), (4, 3.1)],
+        ]
+        points = np.array(rings, dtype=float).reshape(-1, 2)
+        faces = np.arange(points.shape[0]).reshape(4, 5)
+        for cr in ("Cartesian", None):
+            for island_cell in (0, 1):
+                with self.subTest(cr=cr, island_cell=island_cell):
+                    if cr == "Cartesian":
+                        atol = 0.1
+                        near = 0.05
+                        far = 0.2
+                    else:
+                        atol = 1e-4
+                        near = 0.001
+                        far = 0.02
+
+                    locator = PolygonWindow(
+                        nodes_y=points[:, 1],
+                        nodes_x=points[:, 0],
+                        face_nodes=faces,
+                        cr=cr,
+                        atol=atol,
+                        cell_indices=[0, 0, 0, island_cell],
+                        interior_ring=[0, 1, 1, 0],
+                        n_cells=3,
+                    )
+                    with patch.object(
+                        locator,
+                        "_points_in_holes",
+                        wraps=locator._points_in_holes,
+                    ) as hole_test:
+                        result = locator.locate(
+                            [0.5, 5, 5, 5, 1.5, 3.34, 20],
+                            [0.5, 3, 3 + near, 3 + far, 1.5, 6.65, 20],
+                            latlon=cr is None,
+                            unique=False,
+                            k_initial=1,
+                        )
+
+                    self.assertTrue(hole_test.called)
+                    self.assertEqual(
+                        result.tolist(), [0, 0, 0, -4, -4, island_cell, -4]
+                    )
+                    with patch.object(
+                        locator,
+                        "_points_in_holes",
+                        wraps=locator._points_in_holes,
+                    ) as hole_test:
+                        self.assertEqual(
+                            locator.locate(
+                                [3.34],
+                                [6.65],
+                                latlon=cr is None,
+                                unique=False,
+                                k_initial=1,
+                            ).tolist(),
+                            [island_cell],
+                        )
+
+                    self.assertTrue(hole_test.called)
+                    self.assertEqual(
+                        locator.locate(
+                            [3.34, 20],
+                            [6.65, 20],
+                            latlon=cr is None,
+                            unique=True,
+                            k_initial=1,
+                        ).tolist(),
+                        [island_cell],
+                    )
+
+    def test_PolygonWindow_invalid_ring_metadata(self):
+        """Reject an interior ring without a preceding exterior."""
+        from cf.ugrid_utils import PolygonWindow
+
+        with self.assertRaisesRegex(ValueError, "must follow its exterior"):
+            PolygonWindow(
+                nodes_y=[0, 0, 1],
+                nodes_x=[0, 1, 0],
+                face_nodes=[[0, 1, 2]],
+                cr="Cartesian",
+                cell_indices=[0],
+                interior_ring=[1],
+            )
+
+    def test_PolygonWindow_concave_hole(self):
+        """Triangulate a concave hole without excluding its notch."""
+        from cf.ugrid_utils import PolygonWindow
+
+        points = np.array(
+            [
+                (0, 0),
+                (10, 0),
+                (10, 10),
+                (0, 10),
+                (2, 2),
+                (2, 8),
+                (4, 8),
+                (4, 4),
+                (8, 4),
+                (8, 2),
+            ]
+        )
+        faces = np.ma.array(
+            [[0, 1, 2, 3, 0, 0], [4, 5, 6, 7, 8, 9]],
+            mask=[[0, 0, 0, 0, 1, 1], [0, 0, 0, 0, 0, 0]],
+        )
+        for cr in ("Cartesian", None):
+            with self.subTest(cr=cr):
+                locator = PolygonWindow(
+                    points[:, 1],
+                    points[:, 0],
+                    faces,
+                    cr=cr,
+                    cell_indices=[0, 0],
+                    interior_ring=[0, 1],
+                    n_cells=1,
+                )
+                self.assertEqual(
+                    locator.locate(
+                        [7, 3, 5],
+                        [3, 7, 5],
+                        latlon=cr is None,
+                        unique=False,
+                    ).tolist(),
+                    [-2, -2, 0],
+                )
 
     def test_UGRID_read(self):
         """Test reading of UGRID files."""

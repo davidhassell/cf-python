@@ -217,11 +217,12 @@ def _ugrid_locate(
 class PolygonWindow:
     r"""Locate polygon cells that contain points.
 
-    Works for concave and convex cells (but not yet multi-part cells,
-    or cells with holes).
+    Works for concave, convex, and multipart cells, including cells
+    with interior rings.
 
-    The vertices of each cell are assumed to be ordered anticlockwise,
-    as required by the UGRID conventions.
+    Exterior ring vertices are assumed to be ordered anticlockwise and
+    interior ring vertices clockwise. Spherical edges are treated as
+    minor great-circle arcs.
 
     .. versionadded:: NEXTVERSION
 
@@ -248,24 +249,45 @@ class PolygonWindow:
         atol=None,
         units_y=None,
         units_x=None,
+        cell_indices=None,
+        interior_ring=None,
+        n_cells=None,
     ):
         """**Initialisation**
 
         :Parameters:
 
             nodes_y: array-like
-                The 1-d Y coordinates for the unique mesh nodes.
+                The 1-d Y coordinates of the nodes.
 
             nodes_x: array-like
-                The 1-d X coordinates for the unique mesh nodes.
+                The 1-d X coordinates of the nodes.
 
             face_nodes: array-like
-                The 2-d integer face_node_connectivity matrix. The
-                node indices must lie in the range [0, N-1], where N
-                is the number of unique nodes (i.e. the size of the
-                *nodes_y* and *nodes_x* arrays). If some faces have
-                fewer vertices than others then *face_nodes* must be a
-                `numpy` masked array padded with masked elements.
+                The 2-d integer ring-node connectivity matrix. For
+                UGRID each row represents a face. For polygon
+                geometries each row represents one exterior or
+                interior ring. The node indices must lie in the range
+                [0, N-1], where N is the size of *nodes_y* and
+                *nodes_x*. If some rings have fewer vertices than
+                others then *face_nodes* must be a `numpy` masked
+                array padded with masked elements.
+
+            cell_indices: array-like, optional
+                The cell index for each row of *face_nodes*. Rows for
+                a cell must be consecutive. By default each row is a
+                separate cell.
+
+            interior_ring: array-like, optional
+                Boolean flags identifying interior rings. Each interior
+                ring must follow its exterior ring, possibly with other
+                interior rings between them. By default all rings are
+                exterior rings.
+
+            n_cells: `int`, optional
+                The number of cells, including any without rings.
+                Defaults to the number of rows of *face_nodes*, or one
+                more than the largest value of *cell_indices*.
 
             cr: `None` or `CoordinateReference` or `str`, optional
                 The definition of the coordinate system of the mesh
@@ -364,6 +386,19 @@ class PolygonWindow:
             "rotated_latitude_longitude",
         )
 
+        geometry = cell_indices is not None or interior_ring is not None
+        if geometry:
+            face_nodes, cell_indices, interior_ring, n_cells = (
+                self._prepare_rings(
+                    nodes_y,
+                    nodes_x,
+                    face_nodes,
+                    cell_indices,
+                    interior_ring,
+                    n_cells,
+                )
+            )
+
         self._set_nodes(nodes_y, nodes_x)
         if s is not None:
             now = perf_counter()
@@ -371,12 +406,189 @@ class PolygonWindow:
             s = now
 
         s = self._triangulate(face_nodes, s)
+        self.hole_parts = {}
+        self.triangle_parts = None
+        if geometry:
+            self._set_ring_parents(
+                face_nodes, cell_indices, interior_ring, n_cells
+            )
+        elif n_cells is not None and n_cells != self.n_cells:
+            raise ValueError("n_cells must equal the number of faces")
+
         self._build_index(s)
         if s0 is not None:
             logger.debug(
                 "PolygonWindow: total initialization: %.6f s",
                 perf_counter() - s0,
             )
+
+    def _prepare_rings(
+        self,
+        nodes_y,
+        nodes_x,
+        face_nodes,
+        cell_indices,
+        interior_ring,
+        n_cells,
+    ):
+        """Validate ring metadata and normalize ring vertex order.
+
+        Closed rings are made open, and interior rings are reversed
+        for anticlockwise triangulation. Masked padding is retained.
+
+        .. versionadded:: NEXTVERSION
+
+        :Parameters:
+
+            nodes_y, nodes_x: array_like
+                The Y and X node coordinates.
+
+            face_nodes: array_like
+                The masked ring-node connectivity array.
+
+            cell_indices: array_like or `None`
+                The cell index for each ring.
+
+            interior_ring: array_like or `None`
+                The interior-ring flags.
+
+            n_cells: `int` or `None`
+                The number of cells.
+
+        :Returns:
+
+            `tuple`
+                Normalized connectivity, cell indices, interior-ring
+                flags, and number of cells.
+
+        """
+        face_nodes = np.ma.array(face_nodes, copy=True)
+        if face_nodes.ndim != 2:
+            raise ValueError("face_nodes must be a two-dimensional array")
+
+        n_rings = face_nodes.shape[0]
+        if cell_indices is None:
+            cell_indices = np.arange(n_rings)
+        else:
+            cell_indices = np.asarray(cell_indices)
+            if (
+                cell_indices.shape != (n_rings,)
+                or cell_indices.dtype.kind not in "iu"
+                or (cell_indices < 0).any()
+                or (np.diff(cell_indices.astype(np.int64)) < 0).any()
+            ):
+                raise ValueError(
+                    "cell_indices must be non-negative, ordered integers "
+                    "with one entry per ring"
+                )
+
+        if n_cells is None:
+            n_cells = 0
+            if n_rings:
+                n_cells = int(cell_indices[-1]) + 1
+
+        if not isinstance(n_cells, (int, np.integer)) or n_cells < 0:
+            raise ValueError("n_cells must be a non-negative integer")
+
+        if n_rings and cell_indices[-1] >= n_cells:
+            raise ValueError("cell_indices must be less than n_cells")
+
+        if interior_ring is None:
+            interior_ring = np.zeros(n_rings, dtype=bool)
+        else:
+            interior_ring = np.asarray(interior_ring)
+            if (
+                interior_ring.shape != (n_rings,)
+                or not np.isin(interior_ring, (0, 1)).all()
+            ):
+                raise ValueError("interior_ring must have one 0 or 1 per ring")
+
+            interior_ring = interior_ring.astype(bool)
+
+        nodes_y = np.asarray(nodes_y)
+        nodes_x = np.asarray(nodes_x)
+        for i in range(n_rings):
+            if interior_ring[i] and (
+                not i or cell_indices[i] != cell_indices[i - 1]
+            ):
+                raise ValueError("An interior ring must follow its exterior")
+
+            ids = face_nodes[i].compressed()
+            if ids.size and (
+                ids.dtype.kind not in "iu"
+                or (ids < 0).any()
+                or (ids >= nodes_y.size).any()
+                or (ids >= nodes_x.size).any()
+            ):
+                raise ValueError("Ring node indices are out of range")
+
+            if (
+                ids.size > 1
+                and nodes_y[ids[0]] == nodes_y[ids[-1]]
+                and nodes_x[ids[0]] == nodes_x[ids[-1]]
+            ):
+                ids = ids[:-1]
+
+            if interior_ring[i]:
+                ids = ids[::-1]
+
+            face_nodes[i] = np.ma.masked
+            face_nodes[i, : ids.size] = ids
+
+        if face_nodes.shape[1] < 3:
+            padding = np.ma.masked_all(
+                (n_rings, 3 - face_nodes.shape[1]), dtype=face_nodes.dtype
+            )
+            face_nodes = np.ma.concatenate((face_nodes, padding), axis=1)
+
+        return face_nodes, cell_indices, interior_ring, int(n_cells)
+
+    def _set_ring_parents(
+        self, face_nodes, cell_indices, interior_ring, n_cells
+    ):
+        """Separate hole triangles and map exterior triangles to cells.
+
+        .. versionadded:: NEXTVERSION
+
+        :Parameters:
+
+            face_nodes: `numpy.ma.MaskedArray`
+                Normalized ring-node connectivity.
+
+            cell_indices: `numpy.ndarray`
+                The cell index of each ring.
+
+            interior_ring: `numpy.ndarray`
+                Boolean interior-ring flags.
+
+            n_cells: `int`
+                The number of cells, including any without rings.
+
+        :Returns:
+
+            `None`
+
+        """
+        ring_triangles = self.triangle_nodes
+        ring_parents = self.triangle_parents
+        exterior = None
+        for ring, is_hole in enumerate(interior_ring):
+            if not is_hole:
+                exterior = ring
+                continue
+
+            triangles = ring_triangles[ring_parents == ring]
+            if triangles.size:
+                ids = face_nodes[ring].compressed()
+                self.hole_parts.setdefault(exterior, []).append(
+                    (triangles, self.nodes[ids])
+                )
+
+        is_exterior = ~interior_ring[ring_parents]
+        self.triangle_parts = ring_parents[is_exterior]
+        self.triangle_nodes = ring_triangles[is_exterior]
+        self.triangle_parents = cell_indices[self.triangle_parts]
+        self.n_cells = n_cells
 
     def _set_nodes(self, nodes_y, nodes_x):
         """Store node coordinates in Cartesian or unit-sphere form.
@@ -1396,6 +1608,113 @@ class PolygonWindow:
         inside[index] = passed
         return inside
 
+    def _points_in_holes(self, part, points):
+        """Find points in a part's holes, excluding their boundaries.
+
+        .. versionadded:: NEXTVERSION
+
+        :Parameters:
+
+            part: `int`
+                The exterior ring index.
+
+            points: `numpy.ndarray`
+                Point coordinates with shape ``(n_points, N)``.
+
+        :Returns:
+
+            `numpy.ndarray`
+                Boolean flags identifying points in a hole but not
+                within *atol* of its boundary.
+
+        """
+        inside_hole = np.zeros(points.shape[0], dtype=bool)
+        for triangles, vertices in self.hole_parts.get(part, ()):
+            inside = np.zeros(points.shape[0], dtype=bool)
+            for triangle in triangles:
+                pending = ~inside
+                if not pending.any():
+                    break
+
+                indices = np.flatnonzero(pending)
+                vertices_triangle = np.broadcast_to(
+                    self.nodes[triangle], (indices.size, 3, points.shape[1])
+                )
+                inside[indices] = self._points_in_triangles(
+                    vertices_triangle, points[indices], 0.0, True
+                )
+
+            if inside.any():
+                indices = np.flatnonzero(inside)
+                on_boundary = self._points_near_ring(points[indices], vertices)
+                inside[indices[on_boundary]] = False
+
+            inside_hole |= inside
+
+        return inside_hole
+
+    def _points_near_ring(self, points, vertices):
+        """Find points within *atol* of a ring's boundary edges.
+
+        Spherical edges are minor great-circle arcs. Planar edges are
+        line segments. Triangulation diagonals are not ring edges.
+
+        .. versionadded:: NEXTVERSION
+
+        :Parameters:
+
+            points: `numpy.ndarray`
+                Point coordinates with shape ``(n_points, N)``.
+
+            vertices: `numpy.ndarray`
+                Ring vertex coordinates with shape ``(n_vertices, N)``.
+
+        :Returns:
+
+            `numpy.ndarray`
+                Boolean flags identifying points within *atol* of the
+                ring boundary.
+
+        """
+        near = np.zeros(points.shape[0], dtype=bool)
+        for a, b in zip(vertices, np.roll(vertices, -1, axis=0)):
+            if self.spherical:
+                normal = np.cross(a, b)
+                norm = np.linalg.norm(normal)
+                if norm:
+                    normal /= norm
+                    signed = points @ normal
+                    projected = points - signed[:, None] * normal
+                    projected_norm = np.linalg.norm(projected, axis=1)
+                    on_arc = (
+                        (np.cross(a, projected) @ normal >= 0)
+                        & (np.cross(projected, b) @ normal >= 0)
+                        & (projected_norm > 0)
+                    )
+                    distance = np.arctan2(np.abs(signed), projected_norm)
+                    near |= on_arc & (distance <= self.atol)
+
+                for endpoint in (a, b):
+                    distance = np.arctan2(
+                        np.linalg.norm(np.cross(points, endpoint), axis=1),
+                        points @ endpoint,
+                    )
+                    near |= distance <= self.atol
+            else:
+                edge = b - a
+                length_squared = edge @ edge
+                if length_squared:
+                    t = np.clip((points - a) @ edge / length_squared, 0, 1)
+                    distance = np.linalg.norm(
+                        points - (a + t[:, None] * edge), axis=1
+                    )
+                else:
+                    distance = np.linalg.norm(points - a, axis=1)
+
+                near |= distance <= self.atol
+
+        return near
+
     def locate(self, y, x, latlon=True, unique=True, k_initial=12):
         """Locate UGRID cells containing points.
 
@@ -1407,8 +1726,8 @@ class PolygonWindow:
         else within the coordinate system that defines the UGRID
         discrete axis cell coordinates (*latlon* is False).
 
-        Works for concave and convex cells (but not yet multi-part
-        cells, or cells with holes).
+        Works for concave, convex, and multipart cells, including
+        cells with holes. Hole boundaries are included in the cell.
 
         :Method:
 
@@ -1873,6 +2192,17 @@ class PolygonWindow:
                     self.atol,
                     True,
                 )
+
+                if self.hole_parts and inside.any():
+                    parts = self.triangle_parts[t_indices]
+                    for part in np.unique(parts[inside]):
+                        if part not in self.hole_parts:
+                            continue
+
+                        selected = inside & (parts == part)
+                        inside[selected] &= ~self._points_in_holes(
+                            part, Q_unmatched[active[selected]]
+                        )
 
                 if inside.any():
                     # At least one active point was found to be inside

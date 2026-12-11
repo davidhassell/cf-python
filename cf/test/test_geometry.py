@@ -4,6 +4,8 @@ import os
 import tempfile
 import unittest
 
+import numpy as np
+
 faulthandler.enable()  # to debug seg faults and timeouts
 
 import cf
@@ -34,13 +36,157 @@ class DSGTest(unittest.TestCase):
             "geometry_interior_ring_2.nc",
         )
 
-        (fd, self.tempfilename) = tempfile.mkstemp(
+        fd, self.tempfilename = tempfile.mkstemp(
             suffix=".nc", prefix="cf_", dir="."
         )
         os.close(fd)
 
     def tearDown(self):
         os.remove(self.tempfilename)
+
+    def test_locate_polygon_geometry(self):
+        """Locate points in polygon parts and an interior ring."""
+        f = cf.read(self.geometry_interior_ring_file)[0]
+        y = [2, 7, 25, 5, 2, 60]
+        x = [10, 10, 10, 5, 40, 60]
+        expected = [0, -3, 0, 0, 1, -3]
+
+        self.assertEqual(cf.locate(y, x, f, unique=False).tolist(), expected)
+        self.assertEqual(cf.locate(y, x, f).tolist(), [0, 1])
+        self.assertEqual(
+            cf.locate(y, x, f.domain, unique=False).tolist(), expected
+        )
+        operator = cf.locate(None, None, f, return_domain_operator=True)
+        self.assertEqual(
+            operator(y, x, unique=False, k_initial=1).tolist(), expected
+        )
+        self.assertEqual(cf.locate(y, x, unique=False)(f).tolist(), expected)
+
+        line = cf.read(self.geometry_1_file)[0]
+        with self.assertRaisesRegex(NotImplementedError, "polygon geometries"):
+            cf.locate(0, 0, line)
+
+    def test_locate_polygon_geometry_empty_cell(self):
+        """Retain the geometry axis size when a cell has no rings."""
+        f = cf.read(self.geometry_interior_ring_file)[0]
+        for axis in ("X", "Y"):
+            coordinate = f.construct("axis=" + axis)
+            bounds = coordinate.bounds.array
+            bounds[1, ...] = np.ma.masked
+            coordinate.bounds.set_data(cf.Data(bounds, units=coordinate.Units))
+
+        self.assertEqual(
+            cf.locate([2, 2], [10, 40], f, unique=False).tolist(), [0, -3]
+        )
+        for axis in ("X", "Y"):
+            coordinate = f.construct("axis=" + axis)
+            bounds = coordinate.bounds.array
+            bounds[:] = np.ma.masked
+            coordinate.bounds.set_data(cf.Data(bounds, units=coordinate.Units))
+
+        self.assertEqual(cf.locate(2, 10, f, unique=False).tolist(), [-3])
+        self.assertEqual(cf.locate(2, 10, f).tolist(), [])
+
+    def test_locate_polygon_geometry_no_holes(self):
+        """Locate multipart polygons without interior-ring metadata."""
+        f = cf.read(self.geometry_interior_ring_file)[0]
+        for axis in ("X", "Y"):
+            f.construct("axis=" + axis).del_interior_ring()
+
+        self.assertEqual(
+            cf.locate([2, 25, 60], [10, 10, 60], f, unique=False).tolist(),
+            [0, 0, -3],
+        )
+
+    def test_locate_polygon_geometry_island(self):
+        """Find an island inside a hole in the same or another cell."""
+        rings = [
+            [(0, 0), (10, 0), (10, 10), (0, 10), (0, 0)],
+            [(3, 3), (3, 8), (8, 8), (8, 3), (3, 3)],
+            [(4, 3.1), (7, 3.1), (7, 7), (4, 7), (4, 3.1)],
+        ]
+        for island_cell in (0, 1):
+            with self.subTest(island_cell=island_cell):
+                f = cf.read(self.geometry_interior_ring_file)[0]
+                for axis, column in (("X", 0), ("Y", 1)):
+                    coordinate = f.construct("axis=" + axis)
+                    bounds = np.ma.masked_all((2, 3, 5))
+                    flags = np.ma.masked_all((2, 3), dtype=int)
+                    island_part = 0
+                    if island_cell == 0:
+                        island_part = 2
+
+                    for cell, part, ring, flag in (
+                        (0, 0, 0, 0),
+                        (0, 1, 1, 1),
+                        (island_cell, island_part, 2, 0),
+                    ):
+                        bounds[cell, part] = np.array(rings[ring])[:, column]
+                        flags[cell, part] = flag
+
+                    coordinate.bounds.set_data(
+                        cf.Data(bounds, units=coordinate.Units)
+                    )
+                    coordinate.interior_ring.set_data(cf.Data(flags))
+
+                operator = cf.locate(
+                    None, None, f, return_domain_operator=True
+                )
+                self.assertEqual(
+                    operator(
+                        [0.5, 5, 3.34, 20],
+                        [0.5, 3.2, 6.65, 20],
+                        unique=False,
+                        k_initial=1,
+                    ).tolist(),
+                    [0, -3, island_cell, -3],
+                )
+
+    def test_locate_polygon_geometry_rotated(self):
+        """Locate points using geometry coordinate reference conversion."""
+        import pyproj
+
+        from cf.mixin.utils.grid_mapping import create_projection_CRS
+
+        f = cf.read(self.geometry_interior_ring_file)[0]
+        cr = cf.CoordinateReference()
+        cr.set_coordinates(["auxiliarycoordinate0", "auxiliarycoordinate1"])
+        cr.coordinate_conversion.set_parameters(
+            {
+                "grid_mapping_name": "rotated_latitude_longitude",
+                "grid_north_pole_latitude": 38.0,
+                "grid_north_pole_longitude": 190.0,
+            }
+        )
+        transformer = pyproj.Transformer.from_crs(
+            create_projection_CRS(cr, "latitude_longitude"),
+            create_projection_CRS(cr, "rotated_latitude_longitude"),
+            always_xy=True,
+        )
+        y_bounds = f.coord("Y").bounds.array
+        x_bounds = f.coord("X").bounds.array
+        mask = np.ma.getmaskarray(x_bounds)
+        x_rotated, y_rotated = transformer.transform(
+            x_bounds.filled(0), y_bounds.filled(0)
+        )
+        for axis, bounds in (("X", x_rotated), ("Y", y_rotated)):
+            coordinate = f.coord(axis)
+            coordinate.bounds.set_data(
+                cf.Data(np.ma.array(bounds, mask=mask), units=coordinate.Units)
+            )
+
+        f.del_construct("coordinatereference0")
+        f.set_construct(cr)
+        y = [2, 7, 25]
+        x = [10, 10, 10]
+        self.assertEqual(cf.locate(y, x, f, unique=False).tolist(), [0, -3, 0])
+        x_rotated, y_rotated = transformer.transform(x, y)
+        self.assertEqual(
+            cf.locate(
+                y_rotated, x_rotated, f, latlon=False, unique=False
+            ).tolist(),
+            [0, -3, 0],
+        )
 
     def test_node_count(self):
         f = cf.read(self.geometry_1_file, verbose=0)

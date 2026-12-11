@@ -3262,6 +3262,13 @@ def locate(
     within the coordinate system that defines the discrete axis cell
     coordinates (*latlon* is False).
 
+    UGRID faces, HEALPix cells, and polygon geometry cells are
+    supported. For UGRID and polygon geometries with spherical
+    coordinates, edges between vertices are treated as minor
+    great-circle arcs. For polygon geometries, each exterior ring
+    must be followed by its interior rings, if any, before another
+    exterior ring of the same cell.
+
     .. versionadded:: 3.20.0
 
     .. seealso:: `cf.contains`, `cf.Field.subspace`,
@@ -3337,11 +3344,13 @@ def locate(
             the size of the discrete axis, which is always a non-valid
             index.
 
-            For UGRID grids, a point on a shared cell boundary may lie
-            in more than one cell. Only the first matching cell found
-            in the nearest-sub-triangle-centroid search is returned;
-            all matches are not returned, and no tie-break is
-            guaranteed for equally near candidates.
+            For UGRID and polygon geometry cells, a point on a shared
+            boundary may lie in more than one cell. Only the first
+            matching cell found in the nearest-sub-triangle-centroid
+            search is returned; all matches are not returned, and no
+            tie-break is guaranteed for equally near candidates.
+            Geometry hole boundaries are included in the surrounding
+            cell, within *atol*.
 
             For HEALPix grids with nuniq or zuniq indexing schemes,
             *unique* must be True.
@@ -3358,10 +3367,12 @@ def locate(
             *atol* of the line through the first two. The distance is
             in the units of the node coordinates for a planar
             coordinate system, or in radians (i.e. on the unit
-            sphere) for a spherical one. The default value is set by
-            the `cf.atol` function. Note that all internal
-            floating-point calculations are carried out at 64-bit
-            precision.
+            sphere) for a spherical one. For polygon geometries, the
+            boundary of a hole, and points within *atol* of that
+            boundary, are included in the surrounding cell. The
+            default value is set by the `cf.atol` function. Note that
+            all internal floating-point calculations are carried out
+            at 64-bit precision.
 
             .. note:: Ignored for HEALPix grids. This is because
                       locating points in HEALPix cells is done
@@ -3382,7 +3393,8 @@ def locate(
             *k_initial*. The *y*, *x*, and *unique* arguments to
             `cf.locate` are ignored, and *y* and *x* may be
             `None`. The *atol* value is used when constructing a UGRID
-            domain operator.
+            or polygon geometry domain operator, which also accepts
+            *k_initial*.
 
             Reusing an operator avoids repeating domain setup. For
             UGRID, it also reuses the triangle centroid kd-tree and
@@ -3508,15 +3520,34 @@ def locate(
             ).values()
         )
         if geometry:
-            # Geometries: Should be able to modify PolygonLocator to
-            # cover this
-            raise NotImplementedError(
-                f"Can't yet find cell locations for geometry cells: {f!r}"
+            if not any(
+                aux.get_geometry(False) == "polygon"
+                for aux in f.auxiliary_coordinates(
+                    filter_by_naxes=(1,), todict=True
+                ).values()
+            ):
+                raise NotImplementedError(
+                    "Can only locate points in polygon geometries"
+                )
+
+            from .geometry_utils import _geometry_locate
+
+            if atol is None:
+                atol = _cf_atol()
+
+            return _geometry_locate(
+                y,
+                x,
+                f,
+                latlon=latlon,
+                unique=unique,
+                atol=atol,
+                return_domain_operator=return_domain_operator,
             )
 
         raise NotImplementedError(
             f"Can't find cell locations for {f!r}: Can only find locations "
-            "for UGRID face and HEALPix cells"
+            "for UGRID face, HEALPix, and polygon geometry cells"
         )
 
     if f is None:

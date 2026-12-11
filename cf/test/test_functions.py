@@ -477,10 +477,9 @@ class functionTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cf.locate(lat, 30, f)
 
-        # Invalid grid types (regular lat/lon, geometry)
-        for f in cf.example_fields(0, 6):
-            with self.assertRaises(NotImplementedError):
-                cf.locate(60, 30, f)
+        # Invalid grid type (regular lat/lon)
+        with self.assertRaises(NotImplementedError):
+            cf.locate(60, 30, cf.example_field(0))
 
 
 if __name__ == "__main__":
