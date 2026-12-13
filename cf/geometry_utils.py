@@ -212,8 +212,24 @@ def _geometry_locate(
         np.arange(n_slots).reshape(n_cells, max_n_parts, max_n_vertices),
         mask=mask,
     )[valid_parts]
-    if not polygon_nodes.shape[0] and max_n_vertices < 3:
-        polygon_nodes = np.ma.masked_all((0, 3), dtype=int)
+
+    # Keep cells with no usable parts in the index sequence as degenerate
+    # masked rings, so their cell indices are not lost.
+    missing_cells = np.flatnonzero(~valid_parts.any(axis=1))
+    if missing_cells.size:
+        cell_indices = np.concatenate((cell_indices, missing_cells))
+        flags = np.concatenate(
+            (flags, np.zeros(missing_cells.size, dtype=bool))
+        )
+        empty_parts = np.ma.masked_all(
+            (missing_cells.size, max_n_vertices), dtype=polygon_nodes.dtype
+        )
+        polygon_nodes = np.ma.concatenate((polygon_nodes, empty_parts), axis=0)
+
+        order = np.argsort(cell_indices, kind="stable")
+        cell_indices = cell_indices[order]
+        flags = flags[order]
+        polygon_nodes = polygon_nodes[order]
 
     cr = None
     cr_latlon = None
@@ -242,7 +258,6 @@ def _geometry_locate(
         units_x=coord_x.Units,
         cell_indices=cell_indices,
         interior_ring=flags,
-        n_cells=n_cells,
     )
     if return_domain_operator:
         return locator.locate

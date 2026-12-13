@@ -102,9 +102,11 @@ class UGRIDTest(unittest.TestCase):
             [(3, 3), (3, 8), (8, 8), (8, 3), (3, 3)],
             [(1, 1), (1, 2), (2, 2), (2, 1), (1, 1)],
             [(4, 3.1), (7, 3.1), (7, 7), (4, 7), (4, 3.1)],
+            [(20, 20)] * 5,
+            [(30, 30)] * 5,
         ]
         points = np.array(rings, dtype=float).reshape(-1, 2)
-        faces = np.arange(points.shape[0]).reshape(4, 5)
+        faces = np.arange(points.shape[0]).reshape(6, 5)
         for cr in ("Cartesian", None):
             for island_cell in (0, 1):
                 with self.subTest(cr=cr, island_cell=island_cell):
@@ -123,9 +125,8 @@ class UGRIDTest(unittest.TestCase):
                         polygon_nodes=faces,
                         cr=cr,
                         atol=atol,
-                        cell_indices=[0, 0, 0, island_cell],
-                        interior_ring=[0, 1, 1, 0],
-                        n_cells=3,
+                        cell_indices=[0, 0, 0, island_cell, 1, 2],
+                        interior_ring=[0, 1, 1, 0, 0, 0],
                     )
                     with patch.object(
                         locator,
@@ -186,6 +187,16 @@ class UGRIDTest(unittest.TestCase):
                 interior_ring=[1],
             )
 
+        with self.assertRaisesRegex(ValueError, "every cell index"):
+            PolygonWindow(
+                nodes_y=[0, 0, 1],
+                nodes_x=[0, 1, 0],
+                polygon_nodes=[[0, 1, 2], [0, 1, 2]],
+                cr="Cartesian",
+                cell_indices=[0, 2],
+                interior_ring=[0, 0],
+            )
+
     def test_PolygonWindow_concave_hole(self):
         """Triangulate a concave hole without excluding its notch."""
         from cf.ugrid_utils import PolygonWindow
@@ -217,7 +228,6 @@ class UGRIDTest(unittest.TestCase):
                     cr=cr,
                     cell_indices=[0, 0],
                     interior_ring=[0, 1],
-                    n_cells=1,
                 )
                 self.assertEqual(
                     locator.locate(

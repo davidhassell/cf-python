@@ -175,8 +175,11 @@ def _ugrid_locate(
 class PolygonWindow:
     r"""Locate polygon cells that contain points.
 
-    Works for concave, convex, and multipart cells, including cells
+    Works for concave and convex cells; and multipart cells and cells
     with interior rings.
+
+    Note that multipart cells and cells with interior rings are not
+    allowed by UGRID, but are by cell geometries.
 
     Exterior ring vertices are assumed to be ordered anticlockwise and
     interior ring vertices clockwise. Spherical edges are treated as
@@ -209,7 +212,6 @@ class PolygonWindow:
         units_x=None,
         cell_indices=None,
         interior_ring=None,
-        n_cells=None,
     ):
         """**Initialisation**
 
@@ -233,22 +235,6 @@ class PolygonWindow:
                 Vertices are assumed to be ordered anticlockwise for
                 UGRID faces and exterior rings, and clockwise for
                 interior rings. This ordering is not checked.
-
-            cell_indices: array-like, optional
-                The cell index for each row of *polygon_nodes*. Rows for
-                a cell must be consecutive. By default each row is a
-                separate cell.
-
-            interior_ring: array-like, optional
-                Boolean flags identifying interior rings. Each interior
-                ring must follow its exterior ring, possibly with other
-                interior rings between them. By default all rings are
-                exterior rings.
-
-            n_cells: `int`, optional
-                The number of cells, including any without rings.
-                Defaults to the number of rows of *polygon_nodes*, or one
-                more than the largest value of *cell_indices*.
 
             cr: `None` or `CoordinateReference` or `str`, optional
                 The definition of the coordinate system of the mesh
@@ -296,6 +282,23 @@ class PolygonWindow:
                 coordinate system (*latlon* is True) need to be
                 converted to points within the coordinate system of
                 the discrete axis cell coordinates.
+
+
+            cell_indices: array-like, optional
+                The zero-based integer cell index for each row of
+                *polygon_nodes*. Rows must be ordered by cell, with
+                every cell index from zero to the largest index
+                represented. If `None` (the default) then each row is
+                a separate cell.
+
+            interior_ring: array-like, optional
+                Boolean flags identifying whether each polygon part is
+                an exterior or interior ring, where True indicates an
+                interior ring. Each interior ring must follow its
+                parent exterior ring, possibly with other interior
+                rings between them, and occur before the next exterior
+                ring.  If `None` (the default) there are no interior
+                rings (i.e. all rings are exterior rings).
 
         """
         if logger.isEnabledFor(logging.DEBUG):
@@ -350,14 +353,13 @@ class PolygonWindow:
         # UGRID needs no ring preparation or hole handling.
         geometry = cell_indices is not None or interior_ring is not None
         if geometry:
-            polygon_nodes, cell_indices, interior_ring, n_cells = (
+            polygon_nodes, cell_indices, interior_ring = (
                 self._prepare_rings(
                     nodes_y,
                     nodes_x,
                     polygon_nodes,
                     cell_indices,
                     interior_ring,
-                    n_cells,
                 )
             )
 
@@ -372,11 +374,7 @@ class PolygonWindow:
         self.triangle_parts = None
         if geometry:
             # Keep hole triangles separate from the exterior search tree.
-            self._set_ring_parents(
-                polygon_nodes, cell_indices, interior_ring, n_cells
-            )
-        elif n_cells is not None and n_cells != self.n_cells:
-            raise ValueError("n_cells must equal the number of faces")
+            self._set_ring_parents(polygon_nodes, cell_indices, interior_ring)
 
         self._build_index(s)
         if s0 is not None:
@@ -392,7 +390,6 @@ class PolygonWindow:
         polygon_nodes,
         cell_indices,
         interior_ring,
-        n_cells,
     ):
         """Validate ring metadata and normalize ring vertex order.
 
@@ -403,8 +400,11 @@ class PolygonWindow:
 
         :Parameters:
 
-            nodes_y, nodes_x: array_like
-                The Y and X node coordinates.
+            nodes_y: array_like
+                The 1-d Y node coordinates.
+
+            nodes_x: array_like
+                The 1-d X node coordinates.
 
             polygon_nodes: array_like
                 The masked array of node indices for each polygon.
@@ -413,65 +413,62 @@ class PolygonWindow:
                 The cell index for each ring.
 
             interior_ring: array_like or `None`
-                The interior-ring flags.
-
-            n_cells: `int` or `None`
-                The number of cells.
+                The 1-d Boolean array of interior-ring flags.
 
         :Returns:
 
             `tuple`
-                Normalized polygon node indices, cell indices,
-                interior-ring flags, and number of cells.
+                Normalised polygon node indices, cell indices, and
+                interior-ring flags.
 
         """
-        polygon_nodes = np.ma.array(polygon_nodes, copy=True)
-        if polygon_nodes.ndim != 2:
-            raise ValueError("polygon_nodes must be a two-dimensional array")
+        # The total number of polygon parts across all cells
+        polygon_nodes = np.ma.array(polygon_nodes).copy()
+        n_parts = polygon_nodes.shape[0]
 
-        n_rings = polygon_nodes.shape[0]
+        # Parse 'cell_indices'
         if cell_indices is None:
-            cell_indices = np.arange(n_rings)
+            cell_indices = np.arange(n_parts)
         else:
             cell_indices = np.asarray(cell_indices)
+            if cell_indices.dtype.kind not in "iu":                
+                raise ValueError("cell_indices must contain integers")
+
             if (
-                cell_indices.shape != (n_rings,)
-                or cell_indices.dtype.kind not in "iu"
+                cell_indices.shape != (n_parts,)
                 or (cell_indices < 0).any()
-                or (np.diff(cell_indices.astype(np.int64)) < 0).any()
+                or (np.diff(cell_indices) < 0).any()
             ):
                 raise ValueError(
-                    "cell_indices must be non-negative, ordered integers "
-                    "with one entry per ring"
+                    "cell_indices must contain non-negative, monotonically "
+                    "increasing integers with one value per polygon part"
                 )
 
-        if n_cells is None:
-            n_cells = 0
-            if n_rings:
-                n_cells = int(cell_indices[-1]) + 1
-
-        if not isinstance(n_cells, (int, np.integer)) or n_cells < 0:
-            raise ValueError("n_cells must be a non-negative integer")
-
-        if n_rings and cell_indices[-1] >= n_cells:
-            raise ValueError("cell_indices must be less than n_cells")
-
-        if interior_ring is None:
-            interior_ring = np.zeros(n_rings, dtype=bool)
-        else:
-            interior_ring = np.asarray(interior_ring)
-            if (
-                interior_ring.shape != (n_rings,)
-                or not np.isin(interior_ring, (0, 1)).all()
+            if n_parts and (
+                    cell_indices[0] != 0 or (np.diff(cell_indices) > 1).any()
             ):
-                raise ValueError("interior_ring must have one 0 or 1 per ring")
+                raise ValueError(
+                    "cell_indices must include every cell index at least once"
+                )
 
-            interior_ring = interior_ring.astype(bool)
+        # Parse 'interior_ring'
+        if interior_ring is None:
+            interior_ring = np.zeros(n_parts, dtype=bool)
+        else:
+            interior_ring = np.asarray(interior_ring).astype(bool, copy=False)
+            if interior_ring.shape != (n_parts,):
+                raise ValueError(
+                    "interior_ring must have a alue for every polygon part"
+                )
 
-        # Validate ring ordering and normalize the vertices.
+        # ------------------------------------------------------------
+        # Normalise the the node indices for each polygon part
+        # ------------------------------------------------------------
         nodes_y = np.asarray(nodes_y)
         nodes_x = np.asarray(nodes_x)
-        for i in range(n_rings):
+        
+        # Loop round all polygon parts
+        for i in range(n_parts):
             if interior_ring[i] and (
                 not i or cell_indices[i] != cell_indices[i - 1]
             ):
@@ -486,7 +483,10 @@ class PolygonWindow:
             ):
                 raise ValueError("Ring node indices are out of range")
 
-            # Remove an explicit closing vertex, if present.
+            # Remove a last vertex that is a duplicate of the first
+            # index. Do this by comparing coordinates, not node
+            # indices, because a last vertex may repeat the first
+            # coordinate under a different node index.
             if (
                 ids.size > 1
                 and nodes_y[ids[0]] == nodes_y[ids[-1]]
@@ -494,25 +494,27 @@ class PolygonWindow:
             ):
                 ids = ids[:-1]
 
-            # Triangulation expects anticlockwise vertex order.
+            # Triangulation expects anticlockwise vertex order, but
+            # interior rings are assumed to have clockwise vertex
+            # order, so we reverse the order of the indices.
             if interior_ring[i]:
                 ids = ids[::-1]
 
+            # Put the IDs back into 'polygon_nodes', padded with
+            # missing data.
             polygon_nodes[i] = np.ma.masked
             polygon_nodes[i, : ids.size] = ids
 
         if polygon_nodes.shape[1] < 3:
             padding = np.ma.masked_all(
-                (n_rings, 3 - polygon_nodes.shape[1]),
+                (n_parts, 3 - polygon_nodes.shape[1]),
                 dtype=polygon_nodes.dtype,
             )
             polygon_nodes = np.ma.concatenate((polygon_nodes, padding), axis=1)
 
-        return polygon_nodes, cell_indices, interior_ring, int(n_cells)
+        return polygon_nodes, cell_indices, interior_ring
 
-    def _set_ring_parents(
-        self, polygon_nodes, cell_indices, interior_ring, n_cells
-    ):
+    def _set_ring_parents(self, polygon_nodes, cell_indices, interior_ring):
         """Separate hole triangles and map exterior triangles to cells.
 
         .. versionadded:: NEXTVERSION
@@ -520,16 +522,13 @@ class PolygonWindow:
         :Parameters:
 
             polygon_nodes: `numpy.ma.MaskedArray`
-                Normalized node indices for each polygon.
+                Normalised node indices for each polygon.
 
             cell_indices: `numpy.ndarray`
                 The cell index of each ring.
 
             interior_ring: `numpy.ndarray`
                 Boolean interior-ring flags.
-
-            n_cells: `int`
-                The number of cells, including any without rings.
 
         :Returns:
 
@@ -545,6 +544,8 @@ class PolygonWindow:
                 exterior = ring
                 continue
 
+            # Interior rings belong to the most recently encountered
+            # exterior ring for the same cell.
             triangles = ring_triangles[ring_parents == ring]
             if triangles.size:
                 ids = polygon_nodes[ring].compressed()
@@ -558,33 +559,33 @@ class PolygonWindow:
         self.triangle_parts = ring_parents[is_exterior]
         self.triangle_nodes = ring_triangles[is_exterior]
         self.triangle_parents = cell_indices[self.triangle_parts]
-        self.n_cells = n_cells
+        self.n_cells = int(cell_indices[-1]) + 1 if cell_indices.size else 0
 
     def _set_nodes(self, nodes_y, nodes_x):
-        """Store node coordinates in Cartesian or unit-sphere form.
+        """Create node coordinates.
 
-        Sets ``self.nodes`` to a float64 array containing 2-d Cartesian
+        Coordinates are stored as 2-d Cartesian vectors or 3-d vectors
+        on the unit-sphere.
+
+        Sets `self.nodes` to a float64 array containing 2-d Cartesian
         coordinates or 3-d unit-sphere N-vectors, according to
-        ``self.spherical``.
+        `self.spherical`.
 
         .. versionadded:: NEXTVERSION
 
         :Parameters:
 
             nodes_y: array_like
-                The 1-d Y coordinates of the mesh nodes.
+                The 1-d Y coordinates of the polygon vertices.
 
             nodes_x: array_like
-                The 1-d X coordinates of the mesh nodes.
+                The 1-d X coordinates of the polygon vertices.
 
         :Returns:
 
             `None`
 
         """
-        # ------------------------------------------------------------
-        # Store the nodes as float64 N-d coordinates
-        # ------------------------------------------------------------
         nodes_y = np.asarray(nodes_y, dtype=np.float64)
         nodes_x = np.asarray(nodes_x, dtype=np.float64)
         if self.spherical:
@@ -613,8 +614,8 @@ class PolygonWindow:
 
         Triangular cells are used directly, convex polygons are
         triangulated as fans, and other polygons are triangulated by
-        ear clipping. Sets ``self.n_cells``, ``self.max_vertices``,
-        ``self.triangle_nodes``, and ``self.triangle_parents``.
+        ear clipping. Sets `self.n_cells`, `self.max_vertices`,
+        `self.triangle_nodes`, and `self.triangle_parent``.
 
         .. versionadded:: NEXTVERSION
 
@@ -841,8 +842,8 @@ class PolygonWindow:
     def _build_index(self, s):
         """Build the triangle centroid search tree and radius.
 
-        Sets ``self.kdtree`` and ``self.max_cell_radius``. If there are
-        no triangles, the tree is `None` and the radius is zero.
+        Sets `self.kdtree` and `self.max_cell_radius`. If there are no
+        triangles, the tree is `None` and the radius is zero.
 
         .. versionadded:: NEXTVERSION
 
@@ -1067,6 +1068,8 @@ class PolygonWindow:
             dtype = np.min_scalar_type(max_vertices + 1)
             n_vertices = (~mask).sum(axis=1, dtype=dtype)
 
+            # Build wraparound indices per vertex count; padded columns
+            # map to themselves and are ignored by the mask below.
             # Column indices. Array with shape (1, max_vertices).
             columns = np.arange(max_vertices, dtype=dtype)
             nv_table = np.arange(max_vertices + 1, dtype=dtype)[:, None]
@@ -1286,7 +1289,7 @@ class PolygonWindow:
         against *atol*, by scaling *atol* by the length of an edge.
 
         This is deliberately a simple fallback for the relatively few
-        cells not handled by vectorized fan triangulation. Its
+        cells not handled by vectorised fan triangulation. Its
         worst-case cost is O(n**3), where n is the number of vertices
         in one cell, not the number of mesh cells. Small vertex counts
         are expected, so the containment loop uses scalar tests with
@@ -2041,9 +2044,9 @@ class PolygonWindow:
 
             result: `numpy.ndarray`
                 Writable 1-d integer array with one element per point,
-                initialized to the out-of-domain placeholder
-                ``-self.n_cells - 1``. Matched cell indices are written
-                into this array in place.
+                initialised to the out-of-domain placeholder
+                ``-self.n_cells - 1``. Matched cell indices are
+                written into this array in place.
 
             k_stop: `int`
                 The positive initial number of nearest triangle
